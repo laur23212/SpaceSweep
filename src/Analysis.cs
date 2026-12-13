@@ -153,6 +153,18 @@ namespace SpaceSweep
                     }
                 }
             }
+            // A folder that is another program's install folder isn't this program's data.
+            var installs = programs.Where(x => x.SizeMeasured && x.InstallLocation.Length > 0).Select(x => x.InstallLocation).ToList();
+            foreach (var p in programs)
+            {
+                if (p.DataFolders.RemoveAll(f => installs.Any(i => Overlaps(f, i))) == 0) continue;
+                p.DataBytes = 0;
+                foreach (var f in p.DataFolders)
+                {
+                    var n = FindAnywhere(scans, f);
+                    if (n != null) p.DataBytes += n.Size;
+                }
+            }
         }
 
         public static Analysis Build(ScanResult drive, List<InstalledProgram> programs, ICollection<ScanResult> scans)
