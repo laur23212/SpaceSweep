@@ -113,7 +113,7 @@ namespace SpaceSweep
             screen.Busy = true;
             screen.BusyTitle = "Scanning " + drive.TrimEnd('\\') + " …";
             screen.BusyLine1 = "Starting";
-            screen.BusyLine2 = "";
+            screen.BusyLine2 = "The first scan of a big drive can take a few minutes.";
             screen.BusyProgress = 0;
             screen.BusyCancel = () => { sc.Cancel = true; screen.BusyTitle = "Stopping…"; };
             progressTimer.Start();
@@ -152,8 +152,15 @@ namespace SpaceSweep
                 ShowDrive(drive);
                 Log(string.Format("Scanned {0}: {1} files, {2} in {3:0.0}s, {4} unreadable folders",
                     drive, res.Files, Fmt.Size(res.Root.Size), res.Elapsed.TotalSeconds, res.DeniedFolders));
-                if (!iconsLoaded) LoadIconsAsync();
-                if (shotDir != null) RunShots();
+                if (shotDir != null)
+                {
+                    // Self-test: load icons first so the screenshots show them.
+                    foreach (var p in programs) { try { p.Icon = ProgramCatalog.LoadIcon(p); } catch { } }
+                    iconsLoaded = true;
+                    screen.RefreshAll();
+                    RunShots();
+                }
+                else if (!iconsLoaded) LoadIconsAsync();
             }, TaskScheduler.FromCurrentSynchronizationContext());
         }
 
@@ -238,6 +245,7 @@ namespace SpaceSweep
             {
                 var cat = (Cat)i;
                 if (a.CatBytes[i] <= 0 && cat != Cat.Apps) continue;
+                if (cat == Cat.Recycle && a.CatBytes[i] < 1024L * 1024) continue;
                 var row = new Row { Text = Analysis.CatNames[i], SizeText = Fmt.Size(a.CatBytes[i]), Marker = Analysis.CatColors[i] };
                 row.Open = () => OpenCategory(cat);
                 if (cat == Cat.Leftovers) row.Badge = a.Leftovers.Count + (a.Leftovers.Count == 1 ? " folder" : " folders");

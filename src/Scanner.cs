@@ -207,7 +207,7 @@ namespace SpaceSweep
             work = new ConcurrentStack<DirNode>();
             pending = 1;
             work.Push(root);
-            int n = Math.Max(2, Math.Min(8, Environment.ProcessorCount));
+            int n = Math.Max(4, Math.Min(16, Environment.ProcessorCount * 2)); // disks answer faster with several requests in flight
             var threads = new Thread[n];
             for (int i = 0; i < n; i++)
             {

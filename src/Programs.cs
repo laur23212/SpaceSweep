@@ -114,6 +114,11 @@ namespace SpaceSweep
             ReadHive(list, seen, RegistryHive.CurrentUser, RegistryView.Registry64);
             ReadHive(list, seen, RegistryHive.CurrentUser, RegistryView.Registry32);
             foreach (var p in list) Prepare(p);
+            // A word shared by many programs (e.g. "azure") doesn't identify any one of them.
+            var freq = new Dictionary<string, int>();
+            foreach (var p in list)
+                foreach (var t in p.DistinctTokens) { int c; freq.TryGetValue(t, out c); freq[t] = c + 1; }
+            foreach (var p in list) p.DistinctTokens.RemoveAll(t => freq[t] >= 3);
             return list;
         }
 
@@ -275,14 +280,22 @@ namespace SpaceSweep
         /// <summary>Is this folder (a direct child of an AppData / ProgramData / Documents style folder) data of this program?</summary>
         public static bool StrongMatch(string folderName, InstalledProgram p)
         {
+            return StrongMatch(folderName, p, false);
+        }
+
+        /// <param name="strict">For Program Files style folders: only whole-name or company-name matches.</param>
+        public static bool StrongMatch(string folderName, InstalledProgram p, bool strict)
+        {
             string fk = Norm(folderName);
             if (fk.Length < 3) return false;
             if (p.NameKey.Length >= 4)
             {
                 if (fk == p.NameKey) return true;
-                if (fk.Length >= 5 && (fk.StartsWith(p.NameKey) || p.NameKey.StartsWith(fk))) return true;
+                if (fk.Length >= 5 && fk.StartsWith(p.NameKey)) return true;
+                if (!strict && fk.Length >= 5 && p.NameKey.StartsWith(fk)) return true;
             }
             foreach (var pk in p.PublisherKeys) if (fk == pk) return true;
+            if (strict) return false;
             var ft = Words(folderName);
             foreach (var t in p.DistinctTokens)
             {

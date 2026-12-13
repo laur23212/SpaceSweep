@@ -125,6 +125,7 @@ namespace SpaceSweep
                 p.DataFolders.Clear();
                 p.DataBytes = 0;
             }
+            roots.Sort((x, y) => y.ProgramFiles.CompareTo(x.ProgramFiles));
             foreach (var r in roots)
             {
                 var rn = FindAnywhere(scans, r.Path);
@@ -138,7 +139,15 @@ namespace SpaceSweep
                     foreach (var p in programs)
                     {
                         if (Overlaps(cp, p.InstallLocation)) continue;
-                        if (!ProgramCatalog.StrongMatch(c.Name, p)) continue;
+                        if (!ProgramCatalog.StrongMatch(c.Name, p, r.ProgramFiles)) continue;
+                        if (r.ProgramFiles && !p.SizeMeasured)
+                        {
+                            // Windows didn't say where it's installed, but this is clearly its folder.
+                            p.InstallLocation = cp;
+                            p.InstallBytes = c.Size;
+                            p.SizeMeasured = true;
+                            continue;
+                        }
                         p.DataFolders.Add(cp);
                         p.DataBytes += c.Size;
                     }
