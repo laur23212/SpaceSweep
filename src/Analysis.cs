@@ -29,13 +29,13 @@ namespace SpaceSweep
             "Applications", "Your files", "App data & settings", "Possible leftovers", "Windows & system", "Recycle Bin", "Other"
         };
         public static readonly Color[] CatColors = {
-            Color.FromArgb(30, 160, 255),   // Applications - PS blue
-            Color.FromArgb(246, 183, 10),   // Your files - yellow
-            Color.FromArgb(61, 196, 59),    // App data - green
-            Color.FromArgb(255, 94, 87),    // Leftovers - coral
-            Color.FromArgb(47, 212, 224),   // Windows - cyan
-            Color.FromArgb(181, 124, 255),  // Recycle - purple
-            Color.FromArgb(142, 156, 194)   // Other - grey blue
+            Color.FromArgb(76, 201, 240),   // Applications - sky
+            Color.FromArgb(255, 181, 71),   // Your files - amber
+            Color.FromArgb(139, 124, 255),  // App data - violet
+            Color.FromArgb(255, 107, 107),  // Leftovers - coral
+            Color.FromArgb(124, 135, 152),  // Windows - slate
+            Color.FromArgb(244, 114, 182),  // Recycle - pink
+            Color.FromArgb(190, 214, 90)    // Other - olive
         };
 
         public ScanResult Drive;

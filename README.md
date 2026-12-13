@@ -1,6 +1,6 @@
 # SpaceSweep
 
-A Windows storage cleaner with a PlayStation-style "System Storage" screen. It shows what is filling your drive, which programs are biggest **including the data they hide in Documents / AppData / ProgramData**, and folders left behind by programs you already uninstalled.
+A Windows storage cleaner with a clear storage overview for every drive. It shows what is filling your drive, which programs are biggest **including the data they hide in Documents / AppData / ProgramData**, and folders left behind by programs you already uninstalled.
 
 ## What it does
 

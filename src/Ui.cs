@@ -8,15 +8,15 @@ using System.Windows.Forms;
 
 namespace SpaceSweep
 {
-    public enum RowKind { Item, Header, Note }
+    public enum RowKind { Item, Header, Note, Drive }
 
     public sealed class RowButton
     {
         public string Glyph;   // icon font glyph
-        public string Text;    // label (shown for text buttons, or when no icon font exists)
+        public string Text;    // label (text buttons, or fallback when no icon font exists)
         public string Tip;
         public bool Danger;
-        public bool Primary;
+        public bool Primary;   // show as a labelled pill
         public Action Click;
         public bool Disabled;
     }
@@ -27,15 +27,19 @@ namespace SpaceSweep
         public string Text = "";
         public string SubText;
         public string SizeText;
-        public string Badge;          // extra highlighted text, e.g. "+103 GB data"
+        public string Badge;
         public Color Marker = Color.Empty;
-        public double Fraction = -1;  // 0..1 small bar, -1 = none
+        public double Fraction = -1;
         public Image Icon;
         public string IconGlyph;
         public List<RowButton> Buttons = new List<RowButton>();
-        public Action Open;           // double-click / Enter
-        public Action Delete;         // Delete key
+        public Action Open;
+        public Action Delete;
         public object Tag;
+        // Drive cards
+        public List<Segment> Segments;
+        public long SegTotal;
+        public string RingText;
     }
 
     public sealed class Segment
@@ -45,18 +49,35 @@ namespace SpaceSweep
         public Color Color;
     }
 
+    public sealed class Crumb
+    {
+        public string Text;
+        public Action Click;
+    }
+
+    public sealed class NavItem
+    {
+        public string Key;      // null for section labels
+        public string Glyph;
+        public string Text;
+        public string Sub;
+        public double Fraction = -1;
+        public Action Click;
+    }
+
     public sealed class ViewModel
     {
         public string Title = "";
         public string Subtitle;
-        public List<Segment> Bar;     // null = no bar
-        public long BarTotal;         // capacity the bar represents
+        public List<Crumb> Crumbs;
+        public List<Segment> Bar;
+        public long BarTotal;
         public string BarRightText;
         public List<Row> Rows = new List<Row>();
         public Func<ViewModel> Rebuild;
         public int Selected;
         public float Scroll;
-        public string Key;            // identity used to keep selection after rebuild
+        public string NavKey;
     }
 
     public static class Fmt
@@ -78,23 +99,29 @@ namespace SpaceSweep
         }
     }
 
-    /// <summary>The whole window is painted by this one control, PlayStation storage-screen style.</summary>
+    public static class Theme
+    {
+        public static readonly Color Bg = Color.FromArgb(18, 20, 24);
+        public static readonly Color Side = Color.FromArgb(13, 15, 18);
+        public static readonly Color Line = Color.FromArgb(36, 40, 47);
+        public static readonly Color Card = Color.FromArgb(27, 30, 35);
+        public static readonly Color CardHover = Color.FromArgb(33, 37, 43);
+        public static readonly Color Text = Color.FromArgb(238, 241, 244);
+        public static readonly Color Dim = Color.FromArgb(138, 147, 160);
+        public static readonly Color Faint = Color.FromArgb(86, 94, 106);
+        public static readonly Color Accent = Color.FromArgb(62, 230, 181);   // mint
+        public static readonly Color Danger = Color.FromArgb(255, 107, 107);
+        public static readonly Color Warn = Color.FromArgb(255, 181, 71);
+        public static readonly Color Free = Color.FromArgb(44, 49, 57);
+    }
+
+    /// <summary>The whole window is painted by this one control.</summary>
     public sealed class StorageScreen : Control
     {
-        // ---------- theme
-        static readonly Color BgTop = Color.FromArgb(9, 44, 120);
-        static readonly Color BgBottom = Color.FromArgb(3, 17, 62);
-        static readonly Color TextMain = Color.FromArgb(245, 248, 255);
-        static readonly Color TextDim = Color.FromArgb(170, 190, 228);
-        static readonly Color Accent = Color.FromArgb(255, 196, 60);
-        static readonly Color DangerC = Color.FromArgb(255, 110, 100);
-        public static readonly Color FreeColor = Color.FromArgb(44, 62, 122);
-
-        Font fTitle, fSub, fRow, fRowSub, fSize, fHeader, fSmall, fGlyph, fGlyphBig, fBusy;
+        Font fTitle, fSub, fRow, fRowSub, fSize, fHeader, fSmall, fNav, fNavSub, fGlyph, fGlyphBig, fGlyphNav, fBrand, fRing, fRingSmall, fDrive;
         string glyphFamily;
-        float s = 1f; // DPI scale
+        float s = 1f;
 
-        // ---------- state
         public ViewModel Current;
         readonly Stack<ViewModel> history = new Stack<ViewModel>();
         float scrollTarget;
@@ -106,18 +133,16 @@ namespace SpaceSweep
         string lastTip;
         Bitmap bgCache;
 
-        public List<KeyValuePair<string, Action>> DrivePills = new List<KeyValuePair<string, Action>>();
-        public string ActiveDrive;
-        public List<RowButton> TopButtons = new List<RowButton>();
+        public List<NavItem> Nav = new List<NavItem>();
+        public List<RowButton> SideButtons = new List<RowButton>();
         public string StatusText = "";
 
-        // Busy overlay (scanning)
         public bool Busy;
         public string BusyTitle = "", BusyLine1 = "", BusyLine2 = "";
+        public List<string> BusyDetails = new List<string>();
         public double BusyProgress;
         public Action BusyCancel;
 
-        // Banner (e.g. waiting for an uninstaller)
         public string BannerText;
         public List<RowButton> BannerButtons = new List<RowButton>();
 
@@ -162,22 +187,30 @@ namespace SpaceSweep
                     if (ff.Name == "Segoe MDL2 Assets") glyphFamily = ff.Name;
                 }
             }
-            fTitle = new Font("Segoe UI Light", 24f);
+            fTitle = new Font("Segoe UI Semibold", 19f);
             fSub = new Font("Segoe UI", 9.5f);
-            fRow = new Font("Segoe UI", 11.5f);
+            fRow = new Font("Segoe UI Semibold", 10.5f);
             fRowSub = new Font("Segoe UI", 8.5f);
-            fSize = new Font("Segoe UI", 11f);
-            fHeader = new Font("Segoe UI Semibold", 9f);
+            fSize = new Font("Segoe UI Semibold", 10.5f);
+            fHeader = new Font("Segoe UI Semibold", 8.5f);
             fSmall = new Font("Segoe UI", 9f);
-            fBusy = new Font("Segoe UI Light", 20f);
+            fNav = new Font("Segoe UI", 10f);
+            fNavSub = new Font("Segoe UI", 8f);
+            fBrand = new Font("Segoe UI Semibold", 13f);
+            fRing = new Font("Segoe UI Semibold", 15f);
+            fRingSmall = new Font("Segoe UI", 8f);
+            fDrive = new Font("Segoe UI Semibold", 13f);
             if (glyphFamily != null)
             {
-                fGlyph = new Font(glyphFamily, 11.5f);
-                fGlyphBig = new Font(glyphFamily, 14f);
+                fGlyph = new Font(glyphFamily, 11f);
+                fGlyphBig = new Font(glyphFamily, 13f);
+                fGlyphNav = new Font(glyphFamily, 11.5f);
             }
         }
 
         int S(float v) { return (int)Math.Round(v * s); }
+
+        public bool HasGlyphs { get { return glyphFamily != null; } }
 
         // ---------- navigation
         public void ShowRoot(ViewModel vm)
@@ -188,7 +221,11 @@ namespace SpaceSweep
 
         public void Navigate(ViewModel vm)
         {
-            if (Current != null) history.Push(Current);
+            if (Current != null)
+            {
+                if (vm.NavKey == null) vm.NavKey = Current.NavKey;
+                history.Push(Current);
+            }
             SetCurrent(vm);
         }
 
@@ -202,7 +239,6 @@ namespace SpaceSweep
             SetCurrent(prev);
         }
 
-        /// <summary>Rebuilds every view in the stack (after a delete/rescan) while keeping position.</summary>
         public void RefreshAll()
         {
             var list = new List<ViewModel>(history);
@@ -221,6 +257,7 @@ namespace SpaceSweep
             catch { return old; }
             if (vm == null) return old;
             vm.Rebuild = old.Rebuild;
+            if (vm.NavKey == null) vm.NavKey = old.NavKey;
             vm.Selected = Math.Min(old.Selected, Math.Max(0, vm.Rows.Count - 1));
             vm.Scroll = old.Scroll;
             return vm;
@@ -233,11 +270,13 @@ namespace SpaceSweep
             {
                 scrollTarget = vm.Scroll;
                 ClampSelection();
-                if (vm.Rows.Count > 0 && vm.Rows[vm.Selected].Kind != RowKind.Item) MoveSelection(1);
+                if (vm.Rows.Count > 0 && !Selectable(vm.Rows[vm.Selected])) MoveSelection(1);
             }
             hoverRow = -1;
             Invalidate();
         }
+
+        static bool Selectable(Row r) { return r.Kind == RowKind.Item || r.Kind == RowKind.Drive; }
 
         void ClampSelection()
         {
@@ -253,15 +292,17 @@ namespace SpaceSweep
             Invalidate();
         }
 
-        // ---------- layout helpers
-        int MarginX { get { return S(64); } }
-        int FooterH { get { return S(48); } }
+        // ---------- layout
+        int SideW { get { return S(236); } }
+        int ContentX { get { return SideW + S(36); } }
+        int ContentRight { get { return Width - S(36); } }
+        int FooterH { get { return S(44); } }
 
         int HeaderBottom()
         {
-            int y = S(112);
-            if (Current != null && Current.Bar != null) y += S(44);
-            if (!string.IsNullOrEmpty(BannerText)) y += S(54);
+            int y = S(104);
+            if (Current != null && Current.Bar != null) y += S(58);
+            if (!string.IsNullOrEmpty(BannerText)) y += S(56);
             return y;
         }
 
@@ -269,18 +310,21 @@ namespace SpaceSweep
         {
             switch (r.Kind)
             {
-                case RowKind.Header: return S(46);
-                case RowKind.Note: return S(36);
-                default: return string.IsNullOrEmpty(r.SubText) ? S(50) : S(60);
+                case RowKind.Header: return S(40);
+                case RowKind.Note: return S(34);
+                case RowKind.Drive: return S(136);
+                default: return string.IsNullOrEmpty(r.SubText) ? S(54) : S(62);
             }
         }
+
+        int Gap { get { return S(8); } }
 
         Rectangle ListRect
         {
             get
             {
                 int top = HeaderBottom();
-                return new Rectangle(0, top, Width, Math.Max(0, Height - top - FooterH));
+                return new Rectangle(SideW, top, Width - SideW, Math.Max(0, Height - top - FooterH));
             }
         }
 
@@ -288,14 +332,14 @@ namespace SpaceSweep
         {
             if (Current == null) return 0;
             int h = 0;
-            foreach (var r in Current.Rows) h += RowHeight(r) + S(4);
+            foreach (var r in Current.Rows) h += RowHeight(r) + Gap;
             return h + S(16);
         }
 
         int RowTop(int index)
         {
             int y = 0;
-            for (int i = 0; i < index; i++) y += RowHeight(Current.Rows[i]) + S(4);
+            for (int i = 0; i < index; i++) y += RowHeight(Current.Rows[i]) + Gap;
             return y;
         }
 
@@ -314,11 +358,14 @@ namespace SpaceSweep
 
         void Animate()
         {
-            if (Current == null) return;
+            if (Current == null && !Busy) return;
             bool dirty = false;
-            float d = scrollTarget - Current.Scroll;
-            if (Math.Abs(d) > 0.5f) { Current.Scroll += d * 0.35f; dirty = true; }
-            else if (d != 0) { Current.Scroll = scrollTarget; dirty = true; }
+            if (Current != null)
+            {
+                float d = scrollTarget - Current.Scroll;
+                if (Math.Abs(d) > 0.5f) { Current.Scroll += d * 0.35f; dirty = true; }
+                else if (d != 0) { Current.Scroll = scrollTarget; dirty = true; }
+            }
             if (toast != null && DateTime.Now > toastUntil) { toast = null; dirty = true; }
             if (Busy) dirty = true;
             if (dirty) Invalidate();
@@ -370,7 +417,7 @@ namespace SpaceSweep
         void OpenSelected()
         {
             var r = SelectedRow();
-            if (r != null && r.Kind == RowKind.Item && r.Open != null) r.Open();
+            if (r != null && Selectable(r) && r.Open != null) r.Open();
         }
 
         void MoveSelection(int dir)
@@ -378,13 +425,10 @@ namespace SpaceSweep
             if (Current == null || Current.Rows.Count == 0) return;
             int i = Current.Selected;
             int step = dir == 0 ? 1 : dir;
-            int guard = 0;
             if (dir != 0) i += dir;
-            while (i >= 0 && i < Current.Rows.Count && Current.Rows[i].Kind != RowKind.Item && guard++ < 1000) i += step;
+            while (i >= 0 && i < Current.Rows.Count && !Selectable(Current.Rows[i])) i += step;
             if (i < 0 || i >= Current.Rows.Count)
             {
-                // nothing selectable in that direction; keep current
-                if (dir == 0) return;
                 if (i < 0) scrollTarget = 0;
                 Invalidate();
                 return;
@@ -403,7 +447,6 @@ namespace SpaceSweep
 
         Hit HitAt(Point p)
         {
-            // buttons first (they sit on top of rows)
             for (int i = hits.Count - 1; i >= 0; i--)
                 if (hits[i].R.Contains(p) && (hits[i].Btn != null || hits[i].Act != null)) return hits[i];
             for (int i = hits.Count - 1; i >= 0; i--)
@@ -453,7 +496,7 @@ namespace SpaceSweep
             if (h.Act != null) { h.Act(); Invalidate(); return; }
             if (h.Row >= 0 && Current != null && !Busy)
             {
-                if (Current.Rows[h.Row].Kind == RowKind.Item) Current.Selected = h.Row;
+                if (Selectable(Current.Rows[h.Row])) Current.Selected = h.Row;
                 Invalidate();
             }
         }
@@ -481,7 +524,6 @@ namespace SpaceSweep
             return bmp;
         }
 
-        /// <summary>Jumps scrolling straight to its target (used for screenshots).</summary>
         public void SettleScroll()
         {
             if (Current != null) Current.Scroll = scrollTarget;
@@ -505,6 +547,7 @@ namespace SpaceSweep
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
             hits.Clear();
             DrawBackground(g, size);
+            DrawSidebar(g, size);
             DrawHeader(g, size);
             if (Busy) DrawBusy(g, size);
             else DrawRows(g, size);
@@ -521,32 +564,26 @@ namespace SpaceSweep
                 using (var bg = Graphics.FromImage(bgCache))
                 {
                     bg.SmoothingMode = SmoothingMode.AntiAlias;
-                    var rect = new Rectangle(0, 0, bgCache.Width, bgCache.Height);
-                    using (var br = new LinearGradientBrush(rect, BgTop, BgBottom, 75f)) bg.FillRectangle(br, rect);
-                    // PS4-like light waves
+                    bg.Clear(Theme.Bg);
                     int w = size.Width, h = size.Height;
-                    for (int i = 0; i < 9; i++)
-                    {
-                        using (var p = new Pen(Color.FromArgb(10 + i * 2, 160, 200, 255), S(1.2f + i * 0.5f)))
-                        {
-                            float o = i * h * 0.035f;
-                            bg.DrawBezier(p,
-                                new PointF(w * 0.30f, h + 10),
-                                new PointF(w * 0.55f, h * 0.55f + o),
-                                new PointF(w * 0.80f, h * 0.15f - o),
-                                new PointF(w * 1.05f, h * 0.05f + o * 0.5f));
-                        }
-                    }
+                    // soft mint glow in the top-right corner
                     using (var glow = new GraphicsPath())
                     {
-                        glow.AddEllipse(w * 0.45f, -h * 0.4f, w * 0.9f, h * 1.1f);
+                        glow.AddEllipse(w * 0.55f, -h * 0.55f, w * 0.75f, h * 0.95f);
                         using (var pgb = new PathGradientBrush(glow))
                         {
-                            pgb.CenterColor = Color.FromArgb(40, 90, 150, 255);
-                            pgb.SurroundColors = new[] { Color.FromArgb(0, 90, 150, 255) };
+                            pgb.CenterColor = Color.FromArgb(26, Theme.Accent);
+                            pgb.SurroundColors = new[] { Color.FromArgb(0, Theme.Accent) };
                             bg.FillPath(pgb, glow);
                         }
                     }
+                    // faint dot grid
+                    using (var b = new SolidBrush(Color.FromArgb(10, 255, 255, 255)))
+                        for (int y = S(20); y < h; y += S(24))
+                            for (int x = SideW + S(20); x < w; x += S(24))
+                                bg.FillRectangle(b, x, y, Math.Max(1, S(1.2f)), Math.Max(1, S(1.2f)));
+                    using (var b = new SolidBrush(Theme.Side)) bg.FillRectangle(b, 0, 0, SideW, h);
+                    using (var p = new Pen(Theme.Line, 1)) bg.DrawLine(p, SideW, 0, SideW, h);
                 }
             }
             g.DrawImageUnscaled(bgCache, 0, 0);
@@ -559,27 +596,25 @@ namespace SpaceSweep
 
         void DrawTextRect(Graphics g, string text, Font f, Color c, RectangleF r, StringAlignment h, StringAlignment v)
         {
+            DrawTextRect(g, text, f, c, r, h, v, StringTrimming.EllipsisPath);
+        }
+
+        void DrawTextRect(Graphics g, string text, Font f, Color c, RectangleF r, StringAlignment h, StringAlignment v, StringTrimming trim)
+        {
             using (var b = new SolidBrush(c))
             using (var sf = new StringFormat())
             {
                 sf.Alignment = h;
                 sf.LineAlignment = v;
-                sf.Trimming = StringTrimming.EllipsisPath;
+                sf.Trimming = trim;
                 sf.FormatFlags = StringFormatFlags.NoWrap;
                 g.DrawString(text ?? "", f, b, r, sf);
             }
         }
 
-        void DrawTextRectEnd(Graphics g, string text, Font f, Color c, RectangleF r)
+        void DrawTextEnd(Graphics g, string text, Font f, Color c, RectangleF r)
         {
-            using (var b = new SolidBrush(c))
-            using (var sf = new StringFormat())
-            {
-                sf.LineAlignment = StringAlignment.Center;
-                sf.Trimming = StringTrimming.EllipsisCharacter;
-                sf.FormatFlags = StringFormatFlags.NoWrap;
-                g.DrawString(text ?? "", f, b, r, sf);
-            }
+            DrawTextRect(g, text, f, c, r, StringAlignment.Near, StringAlignment.Center, StringTrimming.EllipsisCharacter);
         }
 
         static GraphicsPath Rounded(RectangleF r, float rad)
@@ -587,6 +622,7 @@ namespace SpaceSweep
             var p = new GraphicsPath();
             float d = Math.Max(1, rad * 2);
             if (d > r.Height) d = r.Height;
+            if (d > r.Width) d = r.Width;
             p.AddArc(r.X, r.Y, d, d, 180, 90);
             p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
             p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
@@ -595,125 +631,198 @@ namespace SpaceSweep
             return p;
         }
 
+        void FillRound(Graphics g, RectangleF r, float rad, Color c)
+        {
+            using (var path = Rounded(r, rad))
+            using (var b = new SolidBrush(c)) g.FillPath(b, path);
+        }
+
+        void StrokeRound(Graphics g, RectangleF r, float rad, Color c, float width)
+        {
+            using (var path = Rounded(r, rad))
+            using (var p = new Pen(c, width)) g.DrawPath(p, path);
+        }
+
+        bool IsTextButton(RowButton b)
+        {
+            return glyphFamily == null || string.IsNullOrEmpty(b.Glyph) || b.Primary;
+        }
+
         int MeasureButton(Graphics g, RowButton b)
         {
-            bool textBtn = glyphFamily == null || string.IsNullOrEmpty(b.Glyph) || b.Primary;
-            if (!textBtn) return S(36);
+            if (!IsTextButton(b)) return S(34);
             var sz = g.MeasureString(b.Text ?? "", fSmall);
-            int glyphW = (glyphFamily != null && !string.IsNullOrEmpty(b.Glyph)) ? S(22) : 0;
-            return (int)sz.Width + S(26) + glyphW;
+            int glyphW = (glyphFamily != null && !string.IsNullOrEmpty(b.Glyph)) ? S(20) : 0;
+            return (int)sz.Width + S(24) + glyphW;
         }
 
         void DrawButton(Graphics g, RowButton b, Rectangle r, int row, bool rowActive)
         {
             bool hover = hoverHit != null && hoverHit.Btn == b;
-            bool textBtn = glyphFamily == null || string.IsNullOrEmpty(b.Glyph) || b.Primary;
-            Color baseC = b.Danger ? DangerC : (b.Primary ? Accent : TextMain);
-            int alphaBg = b.Disabled ? 0 : hover ? 70 : (rowActive ? 26 : 0);
-            using (var path = Rounded(r, S(textBtn ? 15 : 6)))
-            {
-                if (alphaBg > 0)
-                    using (var br = new SolidBrush(Color.FromArgb(alphaBg, baseC))) g.FillPath(br, path);
-                if (textBtn)
-                    using (var pen = new Pen(Color.FromArgb(b.Disabled ? 50 : (hover ? 230 : 150), baseC), S(1.2f))) g.DrawPath(pen, path);
-            }
-            Color fg = Color.FromArgb(b.Disabled ? 80 : (hover || rowActive ? 255 : 200), baseC);
+            bool textBtn = IsTextButton(b);
+            Color baseC = b.Danger ? Theme.Danger : (b.Primary ? Theme.Accent : Theme.Text);
             if (textBtn)
             {
-                float x = r.X + S(13);
+                int a = b.Disabled ? 14 : hover ? 70 : 32;
+                FillRound(g, r, S(8), Color.FromArgb(a, baseC));
+                Color fg = b.Disabled ? Theme.Faint : baseC;
+                float x = r.X + S(12);
                 if (glyphFamily != null && !string.IsNullOrEmpty(b.Glyph))
                 {
-                    DrawTextRect(g, b.Glyph, fGlyph, fg, new RectangleF(x - S(2), r.Y, S(22), r.Height), StringAlignment.Center, StringAlignment.Center);
-                    x += S(22);
+                    DrawTextRect(g, b.Glyph, fGlyph, fg, new RectangleF(x - S(3), r.Y, S(20), r.Height), StringAlignment.Center, StringAlignment.Center);
+                    x += S(20);
                 }
-                DrawTextRect(g, b.Text, fSmall, fg, new RectangleF(x, r.Y, r.Right - x - S(8), r.Height), StringAlignment.Near, StringAlignment.Center);
+                DrawTextRect(g, b.Text, fSmall, fg, new RectangleF(x, r.Y, r.Right - x - S(6), r.Height), StringAlignment.Near, StringAlignment.Center);
             }
             else
             {
+                if (hover) FillRound(g, r, S(8), Color.FromArgb(40, baseC));
+                Color fg = b.Disabled ? Theme.Faint : (hover ? baseC : Color.FromArgb(rowActive ? 230 : 150, baseC));
                 DrawTextRect(g, b.Glyph, fGlyphBig, fg, r, StringAlignment.Center, StringAlignment.Center);
             }
             hits.Add(new Hit { R = r, Row = row, Btn = b, Tip = b.Tip ?? b.Text });
         }
 
+        // ---------- sidebar
+        void DrawLogo(Graphics g, Rectangle r)
+        {
+            FillRound(g, r, S(7), Color.FromArgb(40, Theme.Accent));
+            float bx = r.X + S(6), bw = r.Width - S(12);
+            float[] w = { 1f, 0.75f, 0.5f };
+            for (int i = 0; i < 3; i++)
+            {
+                var rr = new RectangleF(bx, r.Y + S(8) + i * S(6), bw * w[i], S(3.5f));
+                FillRound(g, rr, S(1.75f), i == 0 ? Theme.Accent : Color.FromArgb(200 - i * 50, Theme.Accent));
+            }
+        }
+
+        void DrawSidebar(Graphics g, Size size)
+        {
+            int x = S(20);
+            int w = SideW - S(40);
+            DrawLogo(g, new Rectangle(x, S(26), S(30), S(30)));
+            float tx = x + S(42);
+            DrawText(g, "Space", fBrand, Theme.Text, tx, S(28));
+            float sw = g.MeasureString("Space", fBrand).Width - S(6);
+            DrawText(g, "Sweep", fBrand, Theme.Accent, tx + sw, S(28));
+
+            int y = S(84);
+            foreach (var item in Nav)
+            {
+                if (item.Key == null)
+                {
+                    DrawText(g, item.Text.ToUpperInvariant(), fHeader, Theme.Faint, x + S(10), y + S(10));
+                    y += S(34);
+                    continue;
+                }
+                bool hasSub = !string.IsNullOrEmpty(item.Sub) || item.Fraction >= 0;
+                int h = hasSub ? S(52) : S(38);
+                var r = new Rectangle(x, y, w, h);
+                bool active = Current != null && item.Key == Current.NavKey;
+                bool hover = hoverHit != null && hoverHit.R == r;
+                if (active)
+                {
+                    FillRound(g, r, S(9), Color.FromArgb(26, Theme.Accent));
+                    FillRound(g, new RectangleF(r.X, r.Y + S(10), S(3), r.Height - S(20)), S(1.5f), Theme.Accent);
+                }
+                else if (hover) FillRound(g, r, S(9), Color.FromArgb(14, 255, 255, 255));
+                Color fg = active ? Theme.Text : (hover ? Theme.Text : Theme.Dim);
+                int ix = r.X + S(14);
+                if (glyphFamily != null && !string.IsNullOrEmpty(item.Glyph))
+                    DrawTextRect(g, item.Glyph, fGlyphNav, active ? Theme.Accent : fg, new RectangleF(ix - S(4), r.Y + S(hasSub ? 6 : 0), S(26), S(hasSub ? 26 : 38)), StringAlignment.Center, StringAlignment.Center);
+                int lx = ix + S(30);
+                DrawTextEnd(g, item.Text, fNav, fg, new RectangleF(lx, r.Y + S(hasSub ? 6 : 0), r.Right - lx - S(8), S(hasSub ? 24 : 38)));
+                if (!string.IsNullOrEmpty(item.Sub))
+                    DrawTextEnd(g, item.Sub, fNavSub, Theme.Faint, new RectangleF(lx, r.Y + S(27), r.Right - lx - S(8), S(16)));
+                if (item.Fraction >= 0)
+                {
+                    var br = new RectangleF(lx, r.Bottom - S(8), r.Right - lx - S(14), S(3));
+                    FillRound(g, br, S(1.5f), Theme.Free);
+                    Color fc = item.Fraction > 0.9 ? Theme.Danger : item.Fraction > 0.75 ? Theme.Warn : Theme.Accent;
+                    if (item.Fraction > 0) FillRound(g, new RectangleF(br.X, br.Y, (float)(br.Width * Math.Min(1, item.Fraction)), br.Height), S(1.5f), fc);
+                }
+                if (!Busy) hits.Add(new Hit { R = r, Act = item.Click, Tip = item.Text });
+                y += h + S(4);
+            }
+
+            // bottom buttons
+            int by = size.Height - S(20);
+            for (int i = SideButtons.Count - 1; i >= 0; i--)
+            {
+                var b = SideButtons[i];
+                by -= S(36);
+                var r = new Rectangle(x, by, w, S(36));
+                bool hover = hoverHit != null && hoverHit.Btn == b;
+                Color c = b.Primary ? Theme.Warn : Theme.Dim;
+                FillRound(g, r, S(9), Color.FromArgb(hover ? 40 : 18, b.Primary ? Theme.Warn : Color.White));
+                if (glyphFamily != null && !string.IsNullOrEmpty(b.Glyph))
+                    DrawTextRect(g, b.Glyph, fGlyph, c, new RectangleF(r.X + S(10), r.Y, S(26), r.Height), StringAlignment.Center, StringAlignment.Center);
+                DrawTextEnd(g, b.Text, fSmall, hover ? Theme.Text : c, new RectangleF(r.X + S(44), r.Y, r.Width - S(50), r.Height));
+                if (!Busy || b.Primary) hits.Add(new Hit { R = r, Btn = b, Tip = b.Tip });
+                by -= S(8);
+            }
+        }
+
+        // ---------- header
         void DrawHeader(Graphics g, Size size)
         {
-            int mx = MarginX;
-            int x = mx;
-            // back arrow
+            int x = ContentX;
+            int right = ContentRight;
             if (CanGoBack && !Busy)
             {
-                var br = new Rectangle(mx - S(48), S(34), S(38), S(38));
+                var br = new Rectangle(x, S(28), S(36), S(36));
                 bool hov = hoverHit != null && hoverHit.R == br && hoverHit.Act != null;
-                using (var path = Rounded(br, S(19)))
-                {
-                    if (hov) using (var b = new SolidBrush(Color.FromArgb(50, 255, 255, 255))) g.FillPath(b, path);
-                }
-                string glyph = glyphFamily != null ? "" : "<";
-                DrawTextRect(g, glyph, glyphFamily != null ? fGlyphBig : fRow, TextMain, br, StringAlignment.Center, StringAlignment.Center);
+                FillRound(g, br, S(10), Color.FromArgb(hov ? 50 : 22, 255, 255, 255));
+                DrawTextRect(g, glyphFamily != null ? "" : "<", glyphFamily != null ? fGlyph : fRow, Theme.Text, br, StringAlignment.Center, StringAlignment.Center);
                 hits.Add(new Hit { R = br, Act = Back, Tip = "Back (Esc)" });
+                x += S(50);
             }
-            string title = Current != null ? Current.Title : "System Storage";
-            var tsize = g.MeasureString(title, fTitle);
-            float maxTitleW = size.Width - mx - S(480);
-            DrawTextRectEnd(g, title, fTitle, TextMain, new RectangleF(x - S(4), S(26), Math.Max(S(200), maxTitleW), tsize.Height + S(4)));
-            if (Current != null && !string.IsNullOrEmpty(Current.Subtitle))
-                DrawTextRect(g, Current.Subtitle, fSub, TextDim, new RectangleF(x, S(74), size.Width - 2 * mx, S(22)), StringAlignment.Near, StringAlignment.Center);
+            string title = Current != null ? Current.Title : "";
+            DrawTextEnd(g, title, fTitle, Theme.Text, new RectangleF(x - S(2), S(24), right - x, S(44)));
 
-            // right side: top buttons then drive pills (laid out right-to-left)
-            int rx = size.Width - mx + S(8);
-            int ty = S(36);
-            for (int i = TopButtons.Count - 1; i >= 0; i--)
+            int sy = S(70);
+            if (Current != null && Current.Crumbs != null && Current.Crumbs.Count > 0 && !Busy)
             {
-                var b = TopButtons[i];
-                int w = MeasureButton(g, b);
-                if (w == S(36)) w = S(34);
-                rx -= w;
-                DrawButton(g, b, new Rectangle(rx, ty, w, S(32)), -1, true);
-                rx -= S(8);
-            }
-            rx -= S(10);
-            for (int i = DrivePills.Count - 1; i >= 0; i--)
-            {
-                var kv = DrivePills[i];
-                var sz = g.MeasureString(kv.Key, fSmall);
-                int w = (int)sz.Width + S(24);
-                rx -= w;
-                var r = new Rectangle(rx, ty, w, S(32));
-                bool active = string.Equals(kv.Key, ActiveDrive, StringComparison.OrdinalIgnoreCase);
-                bool hov = hoverHit != null && hoverHit.R == r;
-                using (var path = Rounded(r, S(16)))
+                float cx = ContentX;
+                for (int i = 0; i < Current.Crumbs.Count; i++)
                 {
-                    if (active) using (var b = new SolidBrush(Color.FromArgb(235, 255, 255, 255))) g.FillPath(b, path);
-                    else
+                    var c = Current.Crumbs[i];
+                    bool last = i == Current.Crumbs.Count - 1;
+                    var tw = g.MeasureString(c.Text, fSub).Width;
+                    if (cx + tw > right) { DrawText(g, "…", fSub, Theme.Dim, cx, sy); break; }
+                    var r = new Rectangle((int)cx - S(4), sy - S(2), (int)tw + S(8), S(24));
+                    bool hov = hoverHit != null && hoverHit.R == r;
+                    if (hov && !last) FillRound(g, r, S(6), Color.FromArgb(26, 255, 255, 255));
+                    DrawText(g, c.Text, fSub, last ? Theme.Text : (hov ? Theme.Accent : Theme.Dim), cx, sy);
+                    if (!last && c.Click != null) hits.Add(new Hit { R = r, Act = c.Click, Tip = "Go to " + c.Text });
+                    cx += tw + S(2);
+                    if (!last)
                     {
-                        if (hov) using (var b = new SolidBrush(Color.FromArgb(50, 255, 255, 255))) g.FillPath(b, path);
-                        using (var p = new Pen(Color.FromArgb(120, 255, 255, 255), S(1))) g.DrawPath(p, path);
+                        string sep = glyphFamily != null ? "" : "›";
+                        var gw = S(16);
+                        DrawTextRect(g, sep, glyphFamily != null ? fNavSub : fSub, Theme.Faint, new RectangleF(cx, sy, gw, S(20)), StringAlignment.Center, StringAlignment.Center);
+                        cx += gw + S(4);
                     }
                 }
-                DrawTextRect(g, kv.Key, fSmall, active ? BgBottom : TextMain, r, StringAlignment.Center, StringAlignment.Center);
-                if (!Busy) hits.Add(new Hit { R = r, Act = kv.Value, Tip = "Show drive " + kv.Key });
-                rx -= S(6);
             }
+            else if (Current != null && !string.IsNullOrEmpty(Current.Subtitle))
+                DrawTextEnd(g, Current.Subtitle, fSub, Theme.Dim, new RectangleF(ContentX, sy - S(2), right - ContentX, S(24)));
 
-            int y = S(112);
-            if (Current != null && Current.Bar != null)
+            int y = S(104);
+            if (Current != null && Current.Bar != null && !Busy)
             {
-                DrawBar(g, new Rectangle(mx, y, size.Width - 2 * mx - S(130), S(20)), Current.Bar, Current.BarTotal);
-                DrawTextRect(g, Current.BarRightText ?? "", fSize, TextMain,
-                    new RectangleF(size.Width - mx - S(122), y - S(4), S(122), S(28)), StringAlignment.Far, StringAlignment.Center);
-                y += S(44);
+                var barR = new Rectangle(ContentX, y, right - ContentX - S(110), S(12));
+                DrawCapsuleBar(g, barR, Current.Bar, Current.BarTotal, true);
+                DrawTextRect(g, Current.BarRightText ?? "", fSize, Theme.Text, new RectangleF(right - S(104), y - S(6), S(104), S(24)), StringAlignment.Far, StringAlignment.Center);
+                DrawLegend(g, Current.Bar, new RectangleF(ContentX, y + S(22), right - ContentX, S(22)));
+                y += S(58);
             }
             if (!string.IsNullOrEmpty(BannerText))
             {
-                var r = new Rectangle(mx, y, size.Width - 2 * mx, S(44));
-                using (var path = Rounded(r, S(8)))
-                using (var b = new SolidBrush(Color.FromArgb(60, Accent)))
-                using (var p = new Pen(Color.FromArgb(160, Accent), S(1)))
-                {
-                    g.FillPath(b, path);
-                    g.DrawPath(p, path);
-                }
-                int bx = r.Right - S(10);
+                var r = new Rectangle(ContentX, y, right - ContentX, S(44));
+                FillRound(g, r, S(10), Color.FromArgb(34, Theme.Warn));
+                FillRound(g, new RectangleF(r.X, r.Y, S(4), r.Height), S(2), Theme.Warn);
+                int bx = r.Right - S(8);
                 for (int i = BannerButtons.Count - 1; i >= 0; i--)
                 {
                     var bb = BannerButtons[i];
@@ -722,115 +831,169 @@ namespace SpaceSweep
                     DrawButton(g, bb, new Rectangle(bx, r.Y + S(6), w, S(32)), -1, true);
                     bx -= S(8);
                 }
-                DrawTextRectEnd(g, BannerText, fSmall, TextMain, new RectangleF(r.X + S(16), r.Y, bx - r.X - S(24), r.Height));
+                DrawTextEnd(g, BannerText, fSmall, Theme.Text, new RectangleF(r.X + S(18), r.Y, bx - r.X - S(26), r.Height));
             }
         }
 
-        void DrawBar(Graphics g, Rectangle r, List<Segment> segs, long total)
+        void DrawCapsuleBar(Graphics g, Rectangle r, List<Segment> segs, long total, bool tips)
         {
-            using (var b = new SolidBrush(FreeColor)) g.FillRectangle(b, r);
-            long sum = 0;
-            foreach (var sg in segs) sum += Math.Max(0, sg.Bytes);
-            if (total <= 0) total = Math.Max(1, sum);
-            double scale = sum > total ? (double)total / sum : 1.0;
-            double x = r.X;
+            using (var clip = Rounded(r, r.Height / 2f))
+            {
+                var old = g.Clip;
+                g.SetClip(clip, CombineMode.Intersect);
+                using (var b = new SolidBrush(Theme.Free)) g.FillRectangle(b, r);
+                long sum = 0;
+                foreach (var sg in segs) sum += Math.Max(0, sg.Bytes);
+                if (total <= 0) total = Math.Max(1, sum);
+                double scale = sum > total ? (double)total / sum : 1.0;
+                double x = r.X;
+                float gap = Math.Max(1, S(2));
+                foreach (var sg in segs)
+                {
+                    if (sg.Bytes <= 0) continue;
+                    double w = r.Width * (sg.Bytes * scale / total);
+                    var rect = new RectangleF((float)x, r.Y, (float)Math.Max(w - gap, 1.5), r.Height);
+                    using (var b = new SolidBrush(sg.Color)) g.FillRectangle(b, rect);
+                    if (tips) hits.Add(new Hit { R = Rectangle.Round(rect), Tip = sg.Label + ": " + Fmt.Size(sg.Bytes) });
+                    x += w;
+                }
+                g.Clip = old;
+            }
+        }
+
+        void DrawLegend(Graphics g, List<Segment> segs, RectangleF area)
+        {
+            float x = area.X;
             foreach (var sg in segs)
             {
                 if (sg.Bytes <= 0) continue;
-                double w = r.Width * (sg.Bytes * scale / total);
-                var rect = new RectangleF((float)x, r.Y, (float)Math.Max(w, 1.5), r.Height);
-                using (var b = new SolidBrush(sg.Color)) g.FillRectangle(b, rect);
-                hits.Add(new Hit { R = Rectangle.Round(rect), Tip = sg.Label + ": " + Fmt.Size(sg.Bytes) });
-                x += w;
+                string t = sg.Label + "  " + Fmt.Size(sg.Bytes);
+                var tw = g.MeasureString(t, fRowSub).Width;
+                if (x + tw + S(18) > area.Right) break;
+                float cy = area.Y + area.Height / 2f;
+                using (var b = new SolidBrush(sg.Color)) g.FillEllipse(b, x, cy - S(4), S(8), S(8));
+                DrawTextRect(g, t, fRowSub, Theme.Dim, new RectangleF(x + S(12), area.Y, tw + S(4), area.Height), StringAlignment.Near, StringAlignment.Center, StringTrimming.None);
+                x += tw + S(30);
             }
-            using (var p = new Pen(Color.FromArgb(40, 255, 255, 255), 1)) g.DrawRectangle(p, r);
         }
 
+        void DrawRing(Graphics g, RectangleF r, List<Segment> segs, long total, float thickness, string center, string centerSmall)
+        {
+            var arc = RectangleF.Inflate(r, -thickness / 2f, -thickness / 2f);
+            using (var p = new Pen(Theme.Free, thickness)) g.DrawEllipse(p, arc);
+            long sum = 0;
+            if (segs != null) foreach (var sg in segs) sum += Math.Max(0, sg.Bytes);
+            if (total <= 0) total = Math.Max(1, sum);
+            double scale = sum > total ? (double)total / sum : 1.0;
+            float start = -90f;
+            if (segs != null)
+                foreach (var sg in segs)
+                {
+                    if (sg.Bytes <= 0) continue;
+                    float sweep = (float)(360.0 * sg.Bytes * scale / total);
+                    if (sweep > 2.5f)
+                        using (var p = new Pen(sg.Color, thickness)) g.DrawArc(p, arc, start + 1f, sweep - 2f);
+                    else if (sweep > 0.3f)
+                        using (var p = new Pen(sg.Color, thickness)) g.DrawArc(p, arc, start, sweep);
+                    start += sweep;
+                }
+            if (center != null)
+            {
+                DrawTextRect(g, center, fRing, Theme.Text, new RectangleF(r.X, r.Y + r.Height / 2f - S(18), r.Width, S(26)), StringAlignment.Center, StringAlignment.Center, StringTrimming.None);
+                DrawTextRect(g, centerSmall ?? "", fRingSmall, Theme.Dim, new RectangleF(r.X, r.Y + r.Height / 2f + S(6), r.Width, S(16)), StringAlignment.Center, StringAlignment.Center, StringTrimming.None);
+            }
+        }
+
+        // ---------- rows
         void DrawRows(Graphics g, Size size)
         {
             if (Current == null) return;
             var lr = ListRect;
             var oldClip = g.Clip;
             g.SetClip(lr);
-            int mx = MarginX;
-            int w = size.Width - 2 * mx;
+            int x0 = ContentX;
+            int w = ContentRight - ContentX;
             float y = lr.Y + S(6) - Current.Scroll;
-            bool focused = Focused || true;
             for (int i = 0; i < Current.Rows.Count; i++)
             {
                 var row = Current.Rows[i];
                 int h = RowHeight(row);
                 if (y + h >= lr.Y && y <= lr.Bottom)
                 {
-                    var rr = new Rectangle(mx, (int)y, w, h);
-                    DrawRow(g, row, rr, i, focused && i == Current.Selected);
+                    var rr = new Rectangle(x0, (int)y, w, h);
+                    if (row.Kind == RowKind.Drive) DrawDriveCard(g, row, rr, i, i == Current.Selected);
+                    else DrawRow(g, row, rr, i, i == Current.Selected);
                 }
-                y += h + S(4);
+                y += h + Gap;
             }
             if (Current.Rows.Count == 0)
-                DrawTextRect(g, "Nothing here.", fRow, TextDim, new RectangleF(mx, lr.Y + S(20), w, S(40)), StringAlignment.Near, StringAlignment.Center);
+                DrawTextEnd(g, "Nothing here.", fRow, Theme.Dim, new RectangleF(x0, lr.Y + S(20), w, S(40)));
 
-            // scrollbar
             float content = ContentHeight();
             if (content > lr.Height)
             {
                 float track = lr.Height - S(20);
                 float th = Math.Max(S(30), track * lr.Height / content);
                 float ty = lr.Y + S(10) + (track - th) * (Current.Scroll / Math.Max(1, MaxScroll));
-                using (var path = Rounded(new RectangleF(size.Width - S(22), ty, S(5), th), S(2.5f)))
-                using (var b = new SolidBrush(Color.FromArgb(90, 255, 255, 255))) g.FillPath(b, path);
+                FillRound(g, new RectangleF(size.Width - S(16), ty, S(4), th), S(2), Color.FromArgb(70, 255, 255, 255));
             }
             g.Clip = oldClip;
+        }
+
+        void CardBackground(Graphics g, Rectangle r, bool selected, bool hover)
+        {
+            FillRound(g, r, S(12), hover || selected ? Theme.CardHover : Theme.Card);
+            if (selected)
+            {
+                FillRound(g, r, S(12), Color.FromArgb(14, Theme.Accent));
+                StrokeRound(g, RectangleF.Inflate(r, -0.75f, -0.75f), S(12), Theme.Accent, Math.Max(1.5f, S(1.5f)));
+            }
+        }
+
+        void DrawTile(Graphics g, Row row, int x, int cy)
+        {
+            var tile = new RectangleF(x, cy - S(18), S(36), S(36));
+            if (row.Icon != null)
+            {
+                FillRound(g, tile, S(9), Color.FromArgb(14, 255, 255, 255));
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.DrawImage(row.Icon, new Rectangle(x + S(4), cy - S(14), S(28), S(28)));
+                return;
+            }
+            Color c = row.Marker.IsEmpty ? Theme.Dim : row.Marker;
+            FillRound(g, tile, S(9), Color.FromArgb(38, c));
+            if (!string.IsNullOrEmpty(row.IconGlyph) && glyphFamily != null)
+                DrawTextRect(g, row.IconGlyph, fGlyphBig, c, tile, StringAlignment.Center, StringAlignment.Center);
+            else
+                using (var b = new SolidBrush(c)) g.FillEllipse(b, tile.X + S(13), tile.Y + S(13), S(10), S(10));
         }
 
         void DrawRow(Graphics g, Row row, Rectangle r, int index, bool selected)
         {
             if (row.Kind == RowKind.Header)
             {
-                float ty = r.Y + S(18);
-                DrawText(g, row.Text, fHeader, TextDim, r.X + S(4), ty);
-                var tw = g.MeasureString(row.Text, fHeader).Width;
-                float lx = r.X + S(4) + tw + S(10);
-                float ly = ty + S(10);
+                float ty = r.Bottom - S(22);
+                DrawText(g, row.Text.ToUpperInvariant(), fHeader, Theme.Dim, r.X + S(2), ty);
                 if (!string.IsNullOrEmpty(row.SizeText))
                 {
                     var sw = g.MeasureString(row.SizeText, fHeader).Width;
-                    DrawText(g, row.SizeText, fHeader, TextDim, r.Right - sw - S(4), ty);
-                    using (var p = new Pen(Color.FromArgb(45, 255, 255, 255), 1)) g.DrawLine(p, lx, ly, r.Right - sw - S(14), ly);
+                    DrawText(g, row.SizeText, fHeader, Theme.Faint, r.Right - sw - S(2), ty);
                 }
-                else using (var p = new Pen(Color.FromArgb(45, 255, 255, 255), 1)) g.DrawLine(p, lx, ly, r.Right, ly);
                 return;
             }
             if (row.Kind == RowKind.Note)
             {
-                DrawTextRectEnd(g, row.Text, fSmall, TextDim, new RectangleF(r.X + S(18), r.Y, r.Width - S(36), r.Height));
+                if (glyphFamily != null)
+                    DrawTextRect(g, "", fGlyph, Theme.Faint, new RectangleF(r.X + S(2), r.Y, S(20), r.Height), StringAlignment.Center, StringAlignment.Center);
+                DrawTextEnd(g, row.Text, fSmall, Theme.Dim, new RectangleF(r.X + S(28), r.Y, r.Width - S(36), r.Height));
                 return;
             }
 
             bool hover = hoverRow == index;
-            if (selected)
-            {
-                for (int k = 3; k >= 1; k--)
-                {
-                    var gr = Rectangle.Inflate(r, S(k * 1.5f), S(k * 1.5f));
-                    using (var path = Rounded(gr, S(4 + k)))
-                    using (var p = new Pen(Color.FromArgb(22, 180, 220, 255), S(2))) g.DrawPath(p, path);
-                }
-                using (var path = Rounded(r, S(3)))
-                {
-                    using (var b = new SolidBrush(Color.FromArgb(30, 255, 255, 255))) g.FillPath(b, path);
-                    using (var p = new Pen(Color.White, S(2))) g.DrawPath(p, path);
-                }
-            }
-            else if (hover)
-            {
-                using (var path = Rounded(r, S(3)))
-                using (var b = new SolidBrush(Color.FromArgb(16, 255, 255, 255))) g.FillPath(b, path);
-            }
+            CardBackground(g, r, selected, hover);
             hits.Add(new Hit { R = r, Row = index });
 
-            // buttons, right to left
-            int bx = r.Right - S(10);
+            int bx = r.Right - S(12);
             for (int i = row.Buttons.Count - 1; i >= 0; i--)
             {
                 var b = row.Buttons[i];
@@ -840,143 +1003,143 @@ namespace SpaceSweep
                 bx -= S(6);
             }
 
-            // size text
-            int sizeW = S(112);
+            int sizeW = S(100);
             int sx = bx - sizeW - S(8);
             if (!string.IsNullOrEmpty(row.SizeText))
-                DrawTextRect(g, row.SizeText, fSize, TextMain, new RectangleF(sx, r.Y, sizeW, r.Height), StringAlignment.Far, StringAlignment.Center);
+                DrawTextRect(g, row.SizeText, fSize, Theme.Text, new RectangleF(sx, r.Y, sizeW, r.Height), StringAlignment.Far, StringAlignment.Center);
 
-            int rightLimit = sx - S(10);
+            int rightLimit = sx - S(12);
             if (!string.IsNullOrEmpty(row.Badge))
             {
-                var bwid = g.MeasureString(row.Badge, fSmall).Width + S(18);
-                var brc = new RectangleF(rightLimit - bwid, r.Y + (r.Height - S(24)) / 2f, bwid, S(24));
-                using (var path = Rounded(brc, S(12)))
-                using (var b = new SolidBrush(Color.FromArgb(55, Accent)))
-                    g.FillPath(b, path);
-                DrawTextRect(g, row.Badge, fSmall, Accent, brc, StringAlignment.Center, StringAlignment.Center);
-                rightLimit = (int)(brc.X - S(10));
+                var bwid = g.MeasureString(row.Badge, fRowSub).Width + S(16);
+                var brc = new RectangleF(rightLimit - bwid, r.Y + (r.Height - S(22)) / 2f, bwid, S(22));
+                FillRound(g, brc, S(6), Color.FromArgb(34, Theme.Warn));
+                DrawTextRect(g, row.Badge, fRowSub, Theme.Warn, brc, StringAlignment.Center, StringAlignment.Center, StringTrimming.None);
+                rightLimit = (int)(brc.X - S(12));
             }
             if (row.Fraction >= 0)
             {
-                int fw = S(120);
+                int fw = S(110);
                 var fr = new RectangleF(rightLimit - fw, r.Y + r.Height / 2f - S(2), fw, S(4));
-                using (var b = new SolidBrush(Color.FromArgb(40, 255, 255, 255))) g.FillRectangle(b, fr);
-                var fill = new RectangleF(fr.X, fr.Y, (float)(fw * Math.Min(1, row.Fraction)), fr.Height);
-                Color fc = row.Marker.IsEmpty ? Color.FromArgb(200, 255, 255, 255) : row.Marker;
-                using (var b = new SolidBrush(fc)) g.FillRectangle(b, fill);
+                FillRound(g, fr, S(2), Theme.Free);
+                float fillW = (float)(fw * Math.Min(1, row.Fraction));
+                if (fillW >= 1)
+                    FillRound(g, new RectangleF(fr.X, fr.Y, Math.Max(fillW, S(4)), fr.Height), S(2), row.Marker.IsEmpty ? Theme.Accent : row.Marker);
                 rightLimit -= fw + S(14);
             }
 
-            // left: marker / icon
-            int tx = r.X + S(18);
             int cy = r.Y + r.Height / 2;
-            if (row.Icon != null)
-            {
-                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                g.DrawImage(row.Icon, new Rectangle(tx, cy - S(14), S(28), S(28)));
-                tx += S(40);
-            }
-            else if (!string.IsNullOrEmpty(row.IconGlyph) && glyphFamily != null)
-            {
-                Color gc = row.Marker.IsEmpty ? TextDim : row.Marker;
-                DrawTextRect(g, row.IconGlyph, fGlyphBig, gc, new RectangleF(tx - S(2), cy - S(16), S(32), S(32)), StringAlignment.Center, StringAlignment.Center);
-                tx += S(40);
-            }
-            else if (!row.Marker.IsEmpty)
-            {
-                using (var p = new Pen(row.Marker, S(3.5f)))
-                {
-                    p.StartCap = LineCap.Round;
-                    p.EndCap = LineCap.Round;
-                    g.DrawLine(p, tx + S(2), cy, tx + S(22), cy);
-                }
-                tx += S(40);
-            }
-            else tx += S(4);
+            int tx = r.X + S(14);
+            DrawTile(g, row, tx, cy);
+            tx += S(50);
 
             float textW = Math.Max(S(60), rightLimit - tx);
             if (string.IsNullOrEmpty(row.SubText))
-                DrawTextRectEnd(g, row.Text, fRow, TextMain, new RectangleF(tx, r.Y, textW, r.Height));
+                DrawTextEnd(g, row.Text, fRow, Theme.Text, new RectangleF(tx, r.Y, textW, r.Height));
             else
             {
-                DrawTextRectEnd(g, row.Text, fRow, TextMain, new RectangleF(tx, r.Y + S(7), textW, S(26)));
-                DrawTextRect(g, row.SubText, fRowSub, TextDim, new RectangleF(tx, r.Y + S(33), textW, S(20)), StringAlignment.Near, StringAlignment.Center);
+                DrawTextEnd(g, row.Text, fRow, Theme.Text, new RectangleF(tx, r.Y + S(9), textW, S(24)));
+                DrawTextRect(g, row.SubText, fRowSub, Theme.Dim, new RectangleF(tx, r.Y + S(33), textW, S(18)), StringAlignment.Near, StringAlignment.Center);
             }
+        }
+
+        void DrawDriveCard(Graphics g, Row row, Rectangle r, int index, bool selected)
+        {
+            bool hover = hoverRow == index;
+            CardBackground(g, r, selected, hover);
+            hits.Add(new Hit { R = r, Row = index });
+            int ring = S(100);
+            var rr = new RectangleF(r.X + S(18), r.Y + (r.Height - ring) / 2f, ring, ring);
+            DrawRing(g, rr, row.Segments, row.SegTotal, S(11), row.RingText, row.Segments != null ? "used" : "");
+            int tx = r.X + S(18) + ring + S(24);
+            int right = r.Right - S(48);
+            DrawTextEnd(g, row.Text, fDrive, Theme.Text, new RectangleF(tx, r.Y + S(16), right - tx - S(110), S(28)));
+            if (!string.IsNullOrEmpty(row.SizeText))
+                DrawTextRect(g, row.SizeText, fSize, Theme.Text, new RectangleF(right - S(110), r.Y + S(16), S(110), S(28)), StringAlignment.Far, StringAlignment.Center);
+            if (!string.IsNullOrEmpty(row.SubText))
+                DrawTextEnd(g, row.SubText, fRowSub, Theme.Dim, new RectangleF(tx, r.Y + S(44), right - tx, S(18)));
+            if (row.Segments != null)
+            {
+                DrawCapsuleBar(g, new Rectangle(tx, r.Y + S(72), right - tx, S(8)), row.Segments, row.SegTotal, false);
+                DrawLegend(g, row.Segments, new RectangleF(tx, r.Y + S(90), right - tx, S(22)));
+            }
+            if (glyphFamily != null)
+                DrawTextRect(g, "", fGlyph, hover || selected ? Theme.Accent : Theme.Faint, new RectangleF(r.Right - S(40), r.Y, S(24), r.Height), StringAlignment.Center, StringAlignment.Center);
         }
 
         void DrawBusy(Graphics g, Size size)
         {
-            var lr = ListRect;
-            int mx = MarginX;
-            int w = Math.Min(size.Width - 2 * mx, S(720));
-            int x = (size.Width - w) / 2;
-            int y = lr.Y + Math.Max(S(20), lr.Height / 2 - S(110));
-            DrawTextRect(g, BusyTitle, fBusy, TextMain, new RectangleF(x, y, w, S(44)), StringAlignment.Center, StringAlignment.Center);
-            y += S(64);
-            var bar = new Rectangle(x, y, w, S(8));
-            using (var b = new SolidBrush(Color.FromArgb(50, 255, 255, 255))) g.FillRectangle(b, bar);
+            var lr = new Rectangle(ContentX, S(100), ContentRight - ContentX, size.Height - S(100) - FooterH);
+            int ring = S(150);
+            float cx = lr.X + lr.Width / 2f;
+            float y = lr.Y + Math.Max(S(10), lr.Height / 2f - S(170));
+            var rr = new RectangleF(cx - ring / 2f, y, ring, ring);
             double p = Math.Max(0, Math.Min(1, BusyProgress));
+            var arc = RectangleF.Inflate(rr, -S(6), -S(6));
+            using (var pen = new Pen(Theme.Free, S(10))) g.DrawEllipse(pen, arc);
             if (p > 0)
-                using (var b = new SolidBrush(Analysis.CatColors[0])) g.FillRectangle(b, new RectangleF(x, y, (float)(w * p), S(8)));
+                using (var pen = new Pen(Theme.Accent, S(10)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    g.DrawArc(pen, arc, -90, (float)(360 * p));
             else
             {
-                // indeterminate shimmer
-                double t = (DateTime.Now.TimeOfDay.TotalMilliseconds % 1600) / 1600.0;
-                float sw = w * 0.25f;
-                float sx = (float)(x - sw + (w + sw) * t);
-                var rr = RectangleF.Intersect(new RectangleF(sx, y, sw, S(8)), bar);
-                using (var b = new SolidBrush(Analysis.CatColors[0])) g.FillRectangle(b, rr);
+                float a = (float)((DateTime.Now.TimeOfDay.TotalMilliseconds / 3) % 360);
+                using (var pen = new Pen(Theme.Accent, S(10)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    g.DrawArc(pen, arc, a, 70);
             }
-            y += S(24);
-            DrawTextRect(g, BusyLine1, fSize, TextMain, new RectangleF(x, y, w, S(28)), StringAlignment.Center, StringAlignment.Center);
-            y += S(30);
-            DrawTextRect(g, BusyLine2, fSmall, TextDim, new RectangleF(x, y, w, S(24)), StringAlignment.Center, StringAlignment.Center);
+            DrawTextRect(g, p > 0 ? ((int)(p * 100)).ToString() + "%" : "…", fRing, Theme.Text, rr, StringAlignment.Center, StringAlignment.Center, StringTrimming.None);
+            y += ring + S(26);
+            var w = Math.Min(lr.Width, S(700));
+            DrawTextRect(g, BusyTitle, fTitle, Theme.Text, new RectangleF(cx - w / 2f, y, w, S(40)), StringAlignment.Center, StringAlignment.Center);
+            y += S(46);
+            DrawTextRect(g, BusyLine1, fSize, Theme.Text, new RectangleF(cx - w / 2f, y, w, S(24)), StringAlignment.Center, StringAlignment.Center);
+            y += S(28);
+            foreach (var d in BusyDetails)
+            {
+                DrawTextRect(g, d, fSmall, Theme.Dim, new RectangleF(cx - w / 2f, y, w, S(22)), StringAlignment.Center, StringAlignment.Center);
+                y += S(22);
+            }
+            DrawTextRect(g, BusyLine2, fRowSub, Theme.Faint, new RectangleF(cx - w / 2f, y + S(6), w, S(20)), StringAlignment.Center, StringAlignment.Center);
             y += S(44);
             if (BusyCancel != null)
             {
                 var cb = new RowButton { Text = "Cancel", Click = BusyCancel };
                 int bw = MeasureButton(g, cb);
-                DrawButton(g, cb, new Rectangle((size.Width - bw) / 2, y, bw, S(32)), -1, true);
+                DrawButton(g, cb, new Rectangle((int)(cx - bw / 2f), (int)y, bw, S(32)), -1, true);
             }
         }
 
         void DrawFooter(Graphics g, Size size)
         {
             int fy = size.Height - FooterH;
-            using (var p = new Pen(Color.FromArgb(40, 255, 255, 255), 1)) g.DrawLine(p, 0, fy, size.Width, fy);
-            float x = MarginX;
+            using (var p = new Pen(Theme.Line, 1)) g.DrawLine(p, SideW, fy, size.Width, fy);
+            float x = ContentX;
             float cy = fy + FooterH / 2f;
-            var hintsList = new List<string[]>();
-            hintsList.Add(new[] { "Enter", "Open" });
-            hintsList.Add(new[] { "Esc", "Back" });
-            hintsList.Add(new[] { "Del", "Move to Recycle Bin" });
+            var hintsList = new[] { new[] { "Enter", "Open" }, new[] { "Esc", "Back" }, new[] { "Del", "Delete" } };
             foreach (var h in hintsList)
             {
-                var kw = g.MeasureString(h[0], fSmall).Width + S(12);
-                var kr = new RectangleF(x, cy - S(11), kw, S(22));
-                using (var path = Rounded(kr, S(11)))
-                using (var pen = new Pen(Color.FromArgb(150, 255, 255, 255), S(1))) g.DrawPath(pen, path);
-                DrawTextRect(g, h[0], fSmall, TextMain, kr, StringAlignment.Center, StringAlignment.Center);
+                var kw = g.MeasureString(h[0], fRowSub).Width + S(12);
+                var kr = new RectangleF(x, cy - S(10), kw, S(20));
+                FillRound(g, kr, S(5), Color.FromArgb(34, 255, 255, 255));
+                DrawTextRect(g, h[0], fRowSub, Theme.Text, kr, StringAlignment.Center, StringAlignment.Center, StringTrimming.None);
                 x += kw + S(6);
-                var tw = g.MeasureString(h[1], fSmall).Width;
-                DrawTextRect(g, h[1], fSmall, TextDim, new RectangleF(x, cy - S(11), tw + S(4), S(22)), StringAlignment.Near, StringAlignment.Center);
-                x += tw + S(22);
+                var tw = g.MeasureString(h[1], fRowSub).Width;
+                DrawTextRect(g, h[1], fRowSub, Theme.Dim, new RectangleF(x, cy - S(10), tw + S(4), S(20)), StringAlignment.Near, StringAlignment.Center, StringTrimming.None);
+                x += tw + S(20);
             }
             float sx = x + S(10);
-            DrawTextRect(g, StatusText, fSmall, TextDim, new RectangleF(sx, cy - S(11), size.Width - MarginX - sx, S(22)), StringAlignment.Far, StringAlignment.Center);
+            DrawTextRect(g, StatusText, fRowSub, Theme.Faint, new RectangleF(sx, cy - S(10), ContentRight - sx, S(20)), StringAlignment.Far, StringAlignment.Center);
         }
 
         void DrawToast(Graphics g, Size size)
         {
-            var tw = Math.Min(size.Width - S(80), g.MeasureString(toast, fSize).Width + S(40));
-            var r = new RectangleF((size.Width - tw) / 2f, size.Height - FooterH - S(64), tw, S(44));
-            using (var path = Rounded(r, S(22)))
-            {
-                using (var b = new SolidBrush(Color.FromArgb(235, 18, 36, 84))) g.FillPath(b, path);
-                using (var p = new Pen(Color.FromArgb(160, 255, 255, 255), S(1))) g.DrawPath(p, path);
-            }
-            DrawTextRect(g, toast, fSize, TextMain, r, StringAlignment.Center, StringAlignment.Center);
+            float area = ContentRight - ContentX;
+            var tw = Math.Min(area, g.MeasureString(toast, fSmall).Width + S(56));
+            var r = new RectangleF(ContentX + (area - tw) / 2f, size.Height - FooterH - S(62), tw, S(42));
+            FillRound(g, r, S(12), Color.FromArgb(245, 34, 38, 45));
+            StrokeRound(g, r, S(12), Theme.Line, 1);
+            if (glyphFamily != null)
+                DrawTextRect(g, "", fGlyph, Theme.Accent, new RectangleF(r.X + S(10), r.Y, S(24), r.Height), StringAlignment.Center, StringAlignment.Center);
+            DrawTextRect(g, toast, fSmall, Theme.Text, new RectangleF(r.X + S(38), r.Y, r.Width - S(48), r.Height), StringAlignment.Near, StringAlignment.Center);
         }
 
         protected override void OnResize(EventArgs e)

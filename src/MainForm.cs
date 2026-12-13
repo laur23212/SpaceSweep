@@ -7,24 +7,25 @@ using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using Microsoft.VisualBasic.FileIO;
 
 namespace SpaceSweep
 {
-    public sealed class MainForm : Form
+    public sealed partial class MainForm : Form
     {
         // Icon-font glyphs (Segoe MDL2 Assets / Segoe Fluent Icons)
         const string GFolderOpen = "\uE838", GFolder = "\uE8B7", GDelete = "\uE74D", GRefresh = "\uE72C",
                      GAdmin = "\uE7EF", GFile = "\uE8A5", GApps = "\uE71D", GDownload = "\uE896",
-                     GClock = "\uE823", GDrive = "\uEDA2", GSystem = "\uE770", GWarn = "\uE7BA";
+                     GClock = "\uE823", GDrive = "\uEDA2", GSystem = "\uE770", GWarn = "\uE7BA",
+                     GHome = "\uE80F", GUser = "\uE77B", GSettings = "\uE713", GBroom = "\uE7BA", GPie = "\uEB05";
 
         static readonly Color[] Palette = {
-            Color.FromArgb(30, 160, 255), Color.FromArgb(246, 183, 10), Color.FromArgb(61, 196, 59),
-            Color.FromArgb(47, 212, 224), Color.FromArgb(181, 124, 255), Color.FromArgb(255, 94, 87),
-            Color.FromArgb(255, 150, 50)
+            Color.FromArgb(76, 201, 240), Color.FromArgb(255, 181, 71), Color.FromArgb(139, 124, 255),
+            Color.FromArgb(62, 230, 181), Color.FromArgb(244, 114, 182), Color.FromArgb(255, 107, 107),
+            Color.FromArgb(190, 214, 90)
         };
-        static readonly Color Grey = Color.FromArgb(120, 136, 180);
-        static readonly Color Danger = Color.FromArgb(255, 110, 100);
+        static readonly Color Grey = Color.FromArgb(104, 114, 130);
+        static readonly Color Danger = Color.FromArgb(255, 107, 107);
+        static readonly string[] CatGlyphs = { "\uE71D", "\uE77B", "\uE713", "\uE7BA", "\uE770", "\uE74D", "\uE8B7" };
 
         readonly StorageScreen screen;
         readonly string shotDir;
@@ -33,27 +34,28 @@ namespace SpaceSweep
         List<InstalledProgram> programs;
         readonly Dictionary<string, ScanResult> scans = new Dictionary<string, ScanResult>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string, Analysis> analyses = new Dictionary<string, Analysis>(StringComparer.OrdinalIgnoreCase);
-        string currentDrive;
-        Scanner scanner;
-        long scanUsedBytes;
+        readonly List<string> drives = new List<string>();        // every fixed drive, system drive first
+        readonly string systemDrive;
+        Dictionary<string, Scanner> running;                      // scans in progress
+        readonly Dictionary<string, long> runningUsed = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
         readonly Timer progressTimer = new Timer();
         readonly Timer watchTimer = new Timer();
         InstalledProgram watching;
         DateTime watchStart;
         bool iconsLoaded;
+        bool scanningShotTaken;
 
         public MainForm(string shotDir)
         {
             this.shotDir = shotDir;
             Text = "SpaceSweep";
-            BackColor = Color.FromArgb(6, 28, 86);
+            BackColor = Theme.Bg;
             float scale;
             using (var g = CreateGraphics()) scale = g.DpiX / 96f;
-            ClientSize = new Size((int)(1240 * scale), (int)(820 * scale));
-            MinimumSize = new Size((int)(860 * scale), (int)(560 * scale));
+            ClientSize = new Size((int)(1280 * scale), (int)(840 * scale));
+            MinimumSize = new Size((int)(940 * scale), (int)(580 * scale));
             StartPosition = FormStartPosition.CenterScreen;
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
-            KeyPreview = false;
 
             screen = new StorageScreen { Dock = DockStyle.Fill };
             Controls.Add(screen);
@@ -63,9 +65,12 @@ namespace SpaceSweep
             watchTimer.Interval = 2000;
             watchTimer.Tick += (o, e) => CheckUninstall();
 
-            screen.TopButtons.Add(new RowButton { Glyph = GRefresh, Text = "Rescan", Tip = "Scan this drive again", Click = () => { if (currentDrive != null && !screen.Busy) StartScan(currentDrive); } });
+            string sys = Path.GetPathRoot(Environment.SystemDirectory);
+            systemDrive = string.IsNullOrEmpty(sys) ? @"C:\" : sys;
+
+            screen.SideButtons.Add(new RowButton { Glyph = GRefresh, Text = "Rescan", Tip = "Scan again (this drive, or all drives from Overview)", Click = Rescan });
             if (!Native.IsAdmin())
-                screen.TopButtons.Add(new RowButton { Glyph = GAdmin, Text = "Run as admin", Primary = true, Tip = "Restart with administrator rights so protected folders can be measured too", Click = RestartAsAdmin });
+                screen.SideButtons.Add(new RowButton { Glyph = GAdmin, Text = "Run as admin", Primary = true, Tip = "Restart with administrator rights so protected folders can be measured too", Click = RestartAsAdmin });
 
             if (shotDir != null) Log("SpaceSweep self-test " + DateTime.Now.ToString("u"));
         }
@@ -74,111 +79,215 @@ namespace SpaceSweep
         {
             base.OnShown(e);
             screen.Focus();
-            BuildDrivePills();
-            string sys = Path.GetPathRoot(Environment.SystemDirectory);
-            StartScan(string.IsNullOrEmpty(sys) ? @"C:\" : sys);
+            FindDrives();
+            BuildNav();
+            StartScan(drives, null);
         }
 
-        void BuildDrivePills()
+        void FindDrives()
         {
-            screen.DrivePills.Clear();
+            drives.Clear();
             foreach (var d in DriveInfo.GetDrives())
             {
                 try
                 {
-                    if (!d.IsReady) continue;
-                    if (d.DriveType != DriveType.Fixed && d.DriveType != DriveType.Removable) continue;
-                    string root = d.Name;
-                    screen.DrivePills.Add(new KeyValuePair<string, Action>(root.TrimEnd('\\'), () => SwitchDrive(root)));
+                    if (d.IsReady && d.DriveType == DriveType.Fixed) drives.Add(d.Name);
                 }
                 catch { }
             }
+            if (!drives.Contains(systemDrive, StringComparer.OrdinalIgnoreCase)) drives.Insert(0, systemDrive);
+            drives.Sort((a, b) =>
+            {
+                bool sa = a.Equals(systemDrive, StringComparison.OrdinalIgnoreCase), sb = b.Equals(systemDrive, StringComparison.OrdinalIgnoreCase);
+                if (sa != sb) return sa ? -1 : 1;
+                return string.Compare(a, b, StringComparison.OrdinalIgnoreCase);
+            });
         }
 
-        void SwitchDrive(string root)
+        static string Letter(string drive) { return drive.TrimEnd('\\'); }
+
+        string DriveName(string drive)
+        {
+            string label = "";
+            ScanResult r;
+            if (scans.TryGetValue(drive, out r)) label = r.VolumeLabel;
+            else try { label = new DriveInfo(drive).VolumeLabel; } catch { }
+            if (string.IsNullOrEmpty(label)) label = drive.Equals(systemDrive, StringComparison.OrdinalIgnoreCase) ? "Windows" : "Local Disk";
+            return label + " (" + Letter(drive) + ")";
+        }
+
+        static string DriveOf(string path)
+        {
+            if (string.IsNullOrEmpty(path) || path.Length < 2 || path[1] != ':') return null;
+            return char.ToUpperInvariant(path[0]) + @":\";
+        }
+
+        // ------------------------------------------------------------------ sidebar
+        void BuildNav()
+        {
+            var nav = new List<NavItem>();
+            nav.Add(new NavItem { Key = "overview", Glyph = GHome, Text = "Overview", Click = ShowOverview });
+            nav.Add(new NavItem { Text = "Drives" });
+            foreach (var d in drives)
+            {
+                string drive = d;
+                var item = new NavItem { Key = "drive:" + drive, Glyph = GDrive, Text = DriveName(drive), Click = () => OpenDrive(drive, false) };
+                ScanResult r;
+                if (scans.TryGetValue(drive, out r))
+                {
+                    item.Sub = Fmt.Size(r.FreeBytes) + " free of " + Fmt.Size(r.TotalBytes);
+                    item.Fraction = r.TotalBytes > 0 ? (double)r.UsedBytes / r.TotalBytes : 0;
+                }
+                else item.Sub = running != null && running.ContainsKey(drive) ? "Scanning…" : "Not scanned";
+                nav.Add(item);
+            }
+            nav.Add(new NavItem { Text = "Clean up" });
+            nav.Add(new NavItem { Key = "programs", Glyph = GApps, Text = "Programs", Sub = programs != null ? programs.Count + " installed" : null, Click = () => ShowRootView(BuildPrograms, "programs") });
+            long left = analyses.Values.Sum(a => a.LeftoverBytes);
+            nav.Add(new NavItem { Key = "leftovers", Glyph = GBroom, Text = "Leftovers", Sub = analyses.Count > 0 ? Fmt.Size(left) + " to check" : null, Click = () => ShowRootView(BuildLeftovers, "leftovers") });
+            nav.Add(new NavItem { Key = "files", Glyph = GFile, Text = "Largest files", Click = () => ShowRootView(BuildLargestFiles, "files") });
+            screen.Nav = nav;
+            screen.Invalidate();
+        }
+
+        void ShowRootView(Func<ViewModel> builder, string key)
+        {
+            if (screen.Busy || analyses.Count == 0) return;
+            var vm = builder();
+            vm.Rebuild = builder;
+            vm.NavKey = key;
+            screen.ShowRoot(vm);
+            UpdateStatus();
+        }
+
+        void ShowOverview()
+        {
+            ShowRootView(BuildOverview, "overview");
+        }
+
+        void OpenDrive(string drive, bool fromOverview)
         {
             if (screen.Busy) return;
-            if (analyses.ContainsKey(root)) ShowDrive(root);
-            else StartScan(root);
+            if (!analyses.ContainsKey(drive)) { StartScan(new List<string> { drive }, drive); return; }
+            Func<ViewModel> b = () => BuildDrive(drive);
+            var vm = b();
+            vm.Rebuild = b;
+            vm.NavKey = "drive:" + drive;
+            if (fromOverview) screen.Navigate(vm); else screen.ShowRoot(vm);
+            UpdateStatus();
+        }
+
+        void Rescan()
+        {
+            if (screen.Busy) return;
+            string key = screen.Current != null ? screen.Current.NavKey : null;
+            if (key != null && key.StartsWith("drive:")) StartScan(new List<string> { key.Substring(6) }, key.Substring(6));
+            else StartScan(drives, null);
         }
 
         // ------------------------------------------------------------------ scanning
-        void StartScan(string drive)
+        /// <summary>Scans the given drives at the same time; each drive gets its own result.</summary>
+        void StartScan(List<string> list, string showAfter)
         {
-            var sc = new Scanner();
-            scanner = sc;
-            scanUsedBytes = 0;
-            try { var di = new DriveInfo(drive); scanUsedBytes = di.TotalSize - di.TotalFreeSpace; } catch { }
-            screen.ActiveDrive = drive.TrimEnd('\\');
+            var targets = list.ToList();
+            running = new Dictionary<string, Scanner>(StringComparer.OrdinalIgnoreCase);
+            runningUsed.Clear();
+            foreach (var d in targets)
+            {
+                running[d] = new Scanner();
+                long used = 0;
+                try { var di = new DriveInfo(d); used = di.TotalSize - di.TotalFreeSpace; } catch { }
+                runningUsed[d] = used;
+            }
+            var mine = running;
             screen.Busy = true;
-            screen.BusyTitle = "Scanning " + drive.TrimEnd('\\') + " …";
+            screen.BusyTitle = targets.Count == 1 ? "Scanning " + DriveName(targets[0]) : "Scanning " + targets.Count + " drives";
             screen.BusyLine1 = "Starting";
             screen.BusyLine2 = "The first scan of a big drive can take a few minutes.";
+            screen.BusyDetails = new List<string>();
             screen.BusyProgress = 0;
-            screen.BusyCancel = () => { sc.Cancel = true; screen.BusyTitle = "Stopping…"; };
+            screen.BusyCancel = () => { foreach (var sc in mine.Values) sc.Cancel = true; screen.BusyTitle = "Stopping…"; };
+            BuildNav();
             progressTimer.Start();
             bool needPrograms = programs == null;
-            var task = Task.Factory.StartNew(() =>
-            {
-                if (needPrograms)
-                {
-                    var p = ProgramCatalog.Load();
-                    programs = p;
-                }
-                return sc.ScanDrive(drive);
-            });
-            task.ContinueWith(t =>
+
+            var loadPrograms = Task.Factory.StartNew(() => needPrograms ? ProgramCatalog.Load() : null);
+            var tasks = targets.Select(d => Task.Factory.StartNew(() => mine[d].ScanDrive(d), TaskCreationOptions.LongRunning)).ToArray();
+            var all = new List<Task>(tasks);
+            all.Add(loadPrograms);
+            Task.Factory.ContinueWhenAll(all.ToArray(), done =>
             {
                 progressTimer.Stop();
                 screen.Busy = false;
                 screen.BusyCancel = null;
-                if (t.IsFaulted)
+                running = null;
+                if (loadPrograms.Status == TaskStatus.RanToCompletion && loadPrograms.Result != null) programs = loadPrograms.Result;
+                bool cancelled = mine.Values.Any(x => x.Cancel);
+                for (int i = 0; i < targets.Count; i++)
                 {
-                    var ex = t.Exception.GetBaseException();
-                    Log("SCAN ERROR: " + ex);
-                    ShowError("Scanning " + drive + " failed:\n\n" + ex.Message);
-                    if (shotDir != null) FinishShots(false);
-                    return;
+                    var t = tasks[i];
+                    if (t.IsFaulted)
+                    {
+                        var ex = t.Exception.GetBaseException();
+                        Log("SCAN ERROR " + targets[i] + ": " + ex);
+                        ShowError("Scanning " + targets[i] + " failed:\n\n" + ex.Message);
+                        continue;
+                    }
+                    if (cancelled) continue;
+                    var res = t.Result;
+                    scans[targets[i]] = res;
+                    Log(string.Format("Scanned {0}: {1} files, {2} in {3:0.0}s, {4} unreadable folders",
+                        targets[i], res.Files, Fmt.Size(res.Root.Size), res.Elapsed.TotalSeconds, res.DeniedFolders));
                 }
-                if (sc.Cancel)
-                {
-                    if (currentDrive != null && analyses.ContainsKey(currentDrive)) ShowDrive(currentDrive);
-                    else ShowCancelled(drive);
-                    return;
-                }
-                var res = t.Result;
-                scans[drive] = res;
                 Reanalyze();
-                ShowDrive(drive);
-                Log(string.Format("Scanned {0}: {1} files, {2} in {3:0.0}s, {4} unreadable folders",
-                    drive, res.Files, Fmt.Size(res.Root.Size), res.Elapsed.TotalSeconds, res.DeniedFolders));
+                BuildNav();
+                if (analyses.Count == 0) { ShowNothing(cancelled); return; }
+                if (showAfter != null && analyses.ContainsKey(showAfter)) OpenDrive(showAfter, false);
+                else ShowOverview();
                 if (shotDir != null)
                 {
-                    // Self-test: load icons first so the screenshots show them.
                     foreach (var p in programs) { try { p.Icon = ProgramCatalog.LoadIcon(p); } catch { } }
                     iconsLoaded = true;
                     screen.RefreshAll();
                     RunShots();
                 }
                 else if (!iconsLoaded) LoadIconsAsync();
-            }, TaskScheduler.FromCurrentSynchronizationContext());
+            }, System.Threading.CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.FromCurrentSynchronizationContext());
         }
 
         void UpdateProgress()
         {
-            var sc = scanner;
-            if (sc == null || !screen.Busy) return;
-            long bytes = System.Threading.Interlocked.Read(ref sc.BytesScanned);
-            long files = System.Threading.Interlocked.Read(ref sc.FilesScanned);
-            screen.BusyProgress = scanUsedBytes > 0 ? Math.Min(0.99, (double)bytes / scanUsedBytes) : 0;
-            screen.BusyLine1 = Fmt.Count(files) + " files  ·  " + Fmt.Size(bytes) + (scanUsedBytes > 0 ? " of about " + Fmt.Size(scanUsedBytes) : "");
-            screen.BusyLine2 = sc.CurrentPath;
+            var mine = running;
+            if (mine == null || !screen.Busy) return;
+            long bytes = 0, used = 0, files = 0;
+            var details = new List<string>();
+            string current = "";
+            foreach (var kv in mine)
+            {
+                long b = System.Threading.Interlocked.Read(ref kv.Value.BytesScanned);
+                long f = System.Threading.Interlocked.Read(ref kv.Value.FilesScanned);
+                long u = runningUsed[kv.Key];
+                bytes += b; files += f; used += u;
+                details.Add(Letter(kv.Key) + "   " + Fmt.Count(f) + " files  ·  " + Fmt.Size(b) + (u > 0 ? " of about " + Fmt.Size(u) : ""));
+                string cp = kv.Value.CurrentPath;
+                if (!string.IsNullOrEmpty(cp)) current = cp;
+            }
+            screen.BusyProgress = used > 0 ? Math.Min(0.99, (double)bytes / used) : 0;
+            screen.BusyLine1 = Fmt.Count(files) + " files found";
+            screen.BusyDetails = details;
+            screen.BusyLine2 = current;
+            if (shotDir != null && !scanningShotTaken && screen.BusyProgress > 0.15)
+            {
+                scanningShotTaken = true;
+                Directory.CreateDirectory(shotDir);
+                Shot("00-scanning.png");
+            }
         }
 
-        void ShowCancelled(string drive)
+        void ShowNothing(bool cancelled)
         {
-            var vm = new ViewModel { Title = "System Storage", Subtitle = "Scan of " + drive + " was cancelled." };
-            vm.Rows.Add(new Row { Text = "Scan " + drive + " again", IconGlyph = GRefresh, Open = () => StartScan(drive) });
+            var vm = new ViewModel { Title = "Overview", NavKey = "overview", Subtitle = cancelled ? "The scan was cancelled." : "No drives could be scanned." };
+            vm.Rows.Add(new Row { Text = "Scan all drives", IconGlyph = GRefresh, Marker = Theme.Accent, Open = () => StartScan(drives, null) });
             screen.ShowRoot(vm);
         }
 
@@ -204,76 +313,104 @@ namespace SpaceSweep
             }).ContinueWith(t => { if (!IsDisposed) screen.RefreshAll(); }, TaskScheduler.FromCurrentSynchronizationContext());
         }
 
-        void ShowDrive(string drive)
-        {
-            currentDrive = drive;
-            screen.ActiveDrive = drive.TrimEnd('\\');
-            UpdateStatus();
-            Func<ViewModel> b = BuildHome;
-            var vm = b();
-            vm.Rebuild = b;
-            screen.ShowRoot(vm);
-        }
-
         void UpdateStatus()
         {
-            ScanResult r;
-            if (currentDrive == null || !scans.TryGetValue(currentDrive, out r)) { screen.StatusText = ""; return; }
-            string st = "Scanned " + Fmt.Count(r.Files) + " files in " + Math.Max(1, (int)r.Elapsed.TotalSeconds) + " s";
-            if (r.DeniedFolders > 0)
-                st += "  ·  " + Fmt.Count(r.DeniedFolders) + " protected folders skipped" + (Native.IsAdmin() ? "" : " (run as admin to include)");
+            var r = scans.Values.ToList();
+            if (r.Count == 0) { screen.StatusText = ""; return; }
+            long files = r.Sum(x => x.Files), denied = r.Sum(x => x.DeniedFolders);
+            double secs = r.Max(x => x.Elapsed.TotalSeconds);
+            string st = "Scanned " + Fmt.Count(files) + " files on " + r.Count + (r.Count == 1 ? " drive" : " drives") + " in " + Math.Max(1, (int)secs) + " s";
+            if (denied > 0)
+                st += "  ·  " + Fmt.Count(denied) + " protected folders skipped" + (Native.IsAdmin() ? "" : " (run as admin to include)");
             screen.StatusText = st;
         }
 
-        Analysis Cur { get { Analysis a; return currentDrive != null && analyses.TryGetValue(currentDrive, out a) ? a : null; } }
+        Analysis Of(string drive) { Analysis a; return drive != null && analyses.TryGetValue(drive, out a) ? a : null; }
 
         // ------------------------------------------------------------------ views
-        ViewModel BuildHome()
+        List<Segment> CategorySegments(Analysis a)
         {
-            var a = Cur;
-            var d = a.Drive;
-            var vm = new ViewModel { Title = "System Storage" };
-            string label = string.IsNullOrEmpty(d.VolumeLabel) ? "Local Disk" : d.VolumeLabel;
-            vm.Subtitle = label + " (" + d.Drive.TrimEnd('\\') + ")  ·  " + Fmt.Size(d.UsedBytes) + " used of " + Fmt.Size(d.TotalBytes);
-            vm.Bar = new List<Segment>();
+            var l = new List<Segment>();
             for (int i = 0; i < a.CatBytes.Length; i++)
-                vm.Bar.Add(new Segment { Label = Analysis.CatNames[i], Bytes = a.CatBytes[i], Color = Analysis.CatColors[i] });
-            vm.BarTotal = d.TotalBytes;
-            vm.BarRightText = Fmt.Size(d.TotalBytes);
+                l.Add(new Segment { Label = Analysis.CatNames[i], Bytes = a.CatBytes[i], Color = Analysis.CatColors[i] });
+            return l;
+        }
 
-            for (int i = 0; i < a.CatBytes.Length; i++)
+        Row DriveCard(string drive)
+        {
+            var a = Of(drive);
+            string d = drive;
+            if (a == null)
+                return new Row
+                {
+                    Kind = RowKind.Drive, Text = DriveName(drive), SubText = "Not scanned yet — open it to scan", RingText = "?",
+                    Open = () => OpenDrive(d, true)
+                };
+            var r = a.Drive;
+            int pct = r.TotalBytes > 0 ? (int)Math.Round(100.0 * r.UsedBytes / r.TotalBytes) : 0;
+            return new Row
             {
-                var cat = (Cat)i;
-                if (a.CatBytes[i] <= 0 && cat != Cat.Apps) continue;
-                if (cat == Cat.Recycle && a.CatBytes[i] < 1024L * 1024) continue;
-                var row = new Row { Text = Analysis.CatNames[i], SizeText = Fmt.Size(a.CatBytes[i]), Marker = Analysis.CatColors[i] };
-                row.Open = () => OpenCategory(cat);
-                if (cat == Cat.Leftovers) row.Badge = a.Leftovers.Count + (a.Leftovers.Count == 1 ? " folder" : " folders");
-                if (cat == Cat.Recycle)
-                    row.Buttons.Add(new RowButton { Glyph = GDelete, Text = "Empty", Primary = true, Danger = true, Tip = "Empty the Recycle Bin", Click = EmptyRecycleBin });
-                vm.Rows.Add(row);
-            }
-            vm.Rows.Add(new Row { Text = "Free Space", SizeText = Fmt.Size(d.FreeBytes), Marker = Color.FromArgb(90, 112, 178) });
+                Kind = RowKind.Drive,
+                Text = DriveName(drive),
+                SubText = Fmt.Size(r.UsedBytes) + " used  ·  " + Fmt.Size(r.FreeBytes) + " free  ·  " + Fmt.Count(r.Files) + " files",
+                SizeText = Fmt.Size(r.TotalBytes),
+                RingText = pct + "%",
+                Segments = CategorySegments(a),
+                SegTotal = r.TotalBytes,
+                Open = () => OpenDrive(d, true),
+                Tag = drive
+            };
+        }
 
-            vm.Rows.Add(new Row { Kind = RowKind.Header, Text = "WORTH A LOOK" });
-            var files = Analysis.LargestFiles(d.Root, 100);
-            long filesSum = files.Sum(f => f.Size);
+        ViewModel BuildOverview()
+        {
+            var vm = new ViewModel { Title = "Overview" };
+            long used = 0, total = 0;
+            foreach (var a in analyses.Values) { used += a.Drive.UsedBytes; total += a.Drive.TotalBytes; }
+            vm.Subtitle = drives.Count + (drives.Count == 1 ? " drive" : " drives") + "  ·  " + Fmt.Size(used) + " used of " + Fmt.Size(total) + "  ·  open a drive to see what's on it";
+            foreach (var d in drives) vm.Rows.Add(DriveCard(d));
+
+            vm.Rows.Add(new Row { Kind = RowKind.Header, Text = "Worth a look" });
+            long left = analyses.Values.Sum(a => a.LeftoverBytes);
+            int leftCount = analyses.Values.Sum(a => a.Leftovers.Count);
             vm.Rows.Add(new Row
             {
-                Text = "Largest files", SubText = "The 100 biggest single files on " + d.Drive.TrimEnd('\\'),
-                IconGlyph = GFile, Marker = Palette[1], SizeText = Fmt.Size(filesSum), Open = () => NavigateTo(BuildLargestFiles)
+                Text = "Possible leftovers", SubText = "Folders no installed program seems to own — often left by programs you removed",
+                IconGlyph = GBroom, Marker = Analysis.CatColors[3], SizeText = Fmt.Size(left),
+                Badge = leftCount + (leftCount == 1 ? " folder" : " folders"),
+                Open = () => NavigateTo(BuildLeftovers, "leftovers")
             });
+            long filesTotal = analyses.Values.Sum(a => Analysis.LargestFiles(a.Drive.Root, 50).Sum(f => f.Size));
             vm.Rows.Add(new Row
             {
-                Text = "Browse the whole drive", SubText = "Every folder on " + d.Drive.TrimEnd('\\') + ", biggest first. Double-click to go deeper.",
-                IconGlyph = GDrive, Marker = Palette[0], SizeText = Fmt.Size(d.Root.Size), Open = () => OpenFolder(d.Root)
+                Text = "Largest files", SubText = "The biggest single files on each drive",
+                IconGlyph = GFile, Marker = Palette[1], SizeText = Fmt.Size(filesTotal), Open = () => NavigateTo(BuildLargestFiles, "files")
             });
+            var sys = Of(systemDrive);
+            if (sys != null) AddTempAndDownloads(vm, sys);
+            long recycle = analyses.Values.Sum(a => a.RecycleNode != null ? a.RecycleNode.Size : 0);
+            if (recycle >= 1024L * 1024)
+                vm.Rows.Add(new Row
+                {
+                    Text = "Recycle Bin", SubText = "Deleted files still use space until the Recycle Bin is emptied",
+                    IconGlyph = GDelete, Marker = Analysis.CatColors[5], SizeText = Fmt.Size(recycle), Open = EmptyRecycleBin,
+                    Buttons = { new RowButton { Glyph = GDelete, Text = "Empty", Primary = true, Danger = true, Tip = "Empty the Recycle Bin on all drives", Click = EmptyRecycleBin } }
+                });
+
+            vm.Rows.Add(new Row { Kind = RowKind.Header, Text = "Programs  ·  largest first  ·  size includes the data they keep", SizeText = programs.Count + " programs" });
+            foreach (var p in programs) vm.Rows.Add(ProgramRow(p));
+            if (programs.Count == 0) vm.Rows.Add(new Row { Kind = RowKind.Note, Text = "No installed programs were found in the registry." });
+            return vm;
+        }
+
+        void AddTempAndDownloads(ViewModel vm, Analysis a)
+        {
             if (a.TempNode != null && a.TempNode.Size > 0)
             {
                 var t = a.TempNode;
                 vm.Rows.Add(new Row
                 {
-                    Text = "Temporary files", SubText = "Your Temp folder. Programs often forget to clean it; close programs before deleting things here.",
+                    Text = "Temporary files", SubText = "Your Temp folder. Close programs before deleting things here.",
                     IconGlyph = GClock, Marker = Palette[3], SizeText = Fmt.Size(t.Size), Open = () => OpenFolder(t),
                     Buttons = { OpenButton(t.FullPath) }
                 });
@@ -288,33 +425,92 @@ namespace SpaceSweep
                     Buttons = { OpenButton(dl.FullPath) }
                 });
             }
+        }
 
-            long progTotal = programs.Sum(p => p.TotalBytes);
-            vm.Rows.Add(new Row { Kind = RowKind.Header, Text = "PROGRAMS  ·  LARGEST FIRST  ·  SIZE INCLUDES THE DATA THEY KEEP", SizeText = programs.Count + " programs" });
-            foreach (var p in programs) vm.Rows.Add(ProgramRow(p));
-            if (programs.Count == 0) vm.Rows.Add(new Row { Kind = RowKind.Note, Text = "No installed programs were found in the registry." });
+        ViewModel BuildDrive(string drive)
+        {
+            var a = Of(drive);
+            var d = a.Drive;
+            var vm = new ViewModel { Title = DriveName(drive) };
+            vm.Subtitle = Fmt.Size(d.UsedBytes) + " used  ·  " + Fmt.Size(d.FreeBytes) + " free  ·  " + Fmt.Count(d.Files) + " files";
+            vm.Bar = CategorySegments(a);
+            vm.BarTotal = d.TotalBytes;
+            vm.BarRightText = Fmt.Size(d.TotalBytes);
+
+            vm.Rows.Add(new Row { Kind = RowKind.Header, Text = "What's on this drive" });
+            for (int i = 0; i < a.CatBytes.Length; i++)
+            {
+                var cat = (Cat)i;
+                if (a.CatBytes[i] <= 0 && cat != Cat.Apps) continue;
+                if (cat == Cat.Recycle && a.CatBytes[i] < 1024L * 1024) continue;
+                var row = new Row
+                {
+                    Text = Analysis.CatNames[i], SizeText = Fmt.Size(a.CatBytes[i]), Marker = Analysis.CatColors[i], IconGlyph = CatGlyphs[i],
+                    Fraction = d.TotalBytes > 0 ? (double)a.CatBytes[i] / d.TotalBytes : -1
+                };
+                row.Open = () => OpenCategory(drive, cat);
+                if (cat == Cat.Leftovers) row.Badge = a.Leftovers.Count + (a.Leftovers.Count == 1 ? " folder" : " folders");
+                if (cat == Cat.Recycle)
+                    row.Buttons.Add(new RowButton { Glyph = GDelete, Text = "Empty", Primary = true, Danger = true, Tip = "Empty the Recycle Bin", Click = EmptyRecycleBin });
+                vm.Rows.Add(row);
+            }
+            vm.Rows.Add(new Row { Text = "Free space", SizeText = Fmt.Size(d.FreeBytes), Marker = Color.FromArgb(120, 130, 146), IconGlyph = GDrive, Fraction = d.TotalBytes > 0 ? (double)d.FreeBytes / d.TotalBytes : -1 });
+
+            vm.Rows.Add(new Row { Kind = RowKind.Header, Text = "Worth a look" });
+            var files = Analysis.LargestFiles(d.Root, 50);
+            vm.Rows.Add(new Row
+            {
+                Text = "Largest files", SubText = "The 50 biggest single files on " + Letter(drive),
+                IconGlyph = GFile, Marker = Palette[1], SizeText = Fmt.Size(files.Sum(f => f.Size)), Open = () => NavigateTo(() => BuildFilesOf(drive), null)
+            });
+            vm.Rows.Add(new Row
+            {
+                Text = "Browse the whole drive", SubText = "Every folder on " + Letter(drive) + ", biggest first. Double-click to go deeper.",
+                IconGlyph = GFolderOpen, Marker = Palette[0], SizeText = Fmt.Size(d.Root.Size), Open = () => OpenFolder(d.Root)
+            });
+            if (drive.Equals(systemDrive, StringComparison.OrdinalIgnoreCase)) AddTempAndDownloads(vm, a);
+
+            var here = ProgramsOn(drive);
+            vm.Rows.Add(new Row { Kind = RowKind.Header, Text = "Programs installed on " + Letter(drive), SizeText = here.Count + " programs" });
+            foreach (var p in here) vm.Rows.Add(ProgramRow(p));
+            if (here.Count == 0) vm.Rows.Add(new Row { Kind = RowKind.Note, Text = "No registered programs are installed on this drive." });
             return vm;
+        }
+
+        List<InstalledProgram> ProgramsOn(string drive)
+        {
+            bool isSys = drive.Equals(systemDrive, StringComparison.OrdinalIgnoreCase);
+            return programs.Where(p =>
+            {
+                var pd = DriveOf(p.InstallLocation);
+                return pd == null ? isSys : pd.Equals(drive, StringComparison.OrdinalIgnoreCase);
+            }).ToList();
+        }
+
+        void NavigateTo(Func<ViewModel> builder, string navKey)
+        {
+            var vm = builder();
+            vm.Rebuild = builder;
+            if (navKey != null) vm.NavKey = navKey;
+            screen.Navigate(vm);
         }
 
         void NavigateTo(Func<ViewModel> builder)
         {
-            var vm = builder();
-            vm.Rebuild = builder;
-            screen.Navigate(vm);
+            NavigateTo(builder, null);
         }
 
-        void OpenCategory(Cat cat)
+        void OpenCategory(string drive, Cat cat)
         {
-            var a = Cur;
             switch (cat)
             {
-                case Cat.Apps: NavigateTo(BuildPrograms); break;
-                case Cat.User: NavigateTo(() => BuildNodeList("Your files", "Everything in your user folders except app data.", Cur.UserNodes, Analysis.CatColors[1])); break;
-                case Cat.AppData: NavigateTo(() => BuildNodeList("App data & settings", "What programs store in AppData and ProgramData. Largest first.", Cur.AppDataNodes, Analysis.CatColors[2])); break;
-                case Cat.Leftovers: NavigateTo(BuildLeftovers); break;
-                case Cat.Windows: NavigateTo(BuildWindows); break;
-                case Cat.Recycle: NavigateTo(BuildRecycle); break;
-                case Cat.Other: NavigateTo(() => BuildNodeList("Other", "Folders on this drive that are not programs, user files or Windows.", Cur.OtherNodes, Analysis.CatColors[6])); break;
+                case Cat.Apps: NavigateTo(() => BuildProgramsOn(drive)); break;
+                case Cat.User: NavigateTo(() => BuildNodeList("Your files", DriveName(drive) + "  ·  everything in your user folders except app data", Of(drive).UserNodes)); break;
+                case Cat.AppData: NavigateTo(() => BuildNodeList("App data & settings", DriveName(drive) + "  ·  what programs store in AppData and ProgramData", Of(drive).AppDataNodes)); break;
+                case Cat.Leftovers: NavigateTo(() => BuildLeftoversOn(drive)); break;
+                case Cat.Windows: NavigateTo(() => BuildWindows(drive)); break;
+                case Cat.Recycle: NavigateTo(() => BuildRecycle(drive)); break;
+                case Cat.Other: NavigateTo(() => BuildNodeList("Other", DriveName(drive) + "  ·  folders that are not programs, user files or Windows", Of(drive).OtherNodes)); break;
             }
         }
 
@@ -339,6 +535,8 @@ namespace SpaceSweep
             var sub = new List<string>();
             if (p.Publisher.Length > 0) sub.Add(p.Publisher);
             if (p.Version.Length > 0) sub.Add("v" + p.Version.TrimStart('v', 'V'));
+            var pd = DriveOf(p.InstallLocation);
+            if (pd != null && !pd.Equals(systemDrive, StringComparison.OrdinalIgnoreCase)) sub.Add("on " + Letter(pd));
             if (p.InstallBytes > 0 && p.DataBytes > 0) sub.Add("program " + Fmt.Size(p.InstallBytes) + " + data " + Fmt.Size(p.DataBytes));
             else if (!p.SizeMeasured && p.InstallBytes > 0) sub.Add("size as reported by Windows");
             var row = new Row
@@ -359,16 +557,27 @@ namespace SpaceSweep
             return row;
         }
 
+        ViewModel ProgramList(string title, string subtitle, List<InstalledProgram> list)
+        {
+            var vm = new ViewModel { Title = title, Subtitle = subtitle };
+            long total = list.Sum(p => p.TotalBytes);
+            vm.Bar = TopSegments(list.Select(p => new KeyValuePair<string, long>(p.Name, p.TotalBytes)), total);
+            vm.BarTotal = Math.Max(1, total);
+            vm.BarRightText = Fmt.Size(total);
+            foreach (var p in list) vm.Rows.Add(ProgramRow(p));
+            if (list.Count == 0) vm.Rows.Add(new Row { Kind = RowKind.Note, Text = "No programs here." });
+            return vm;
+        }
+
         ViewModel BuildPrograms()
         {
-            var vm = new ViewModel { Title = "Applications" };
-            long total = programs.Sum(p => p.TotalBytes);
-            vm.Subtitle = programs.Count + " installed programs  ·  sizes include the data each program keeps in AppData, ProgramData and Documents";
-            vm.Bar = TopSegments(programs.Select(p => new KeyValuePair<string, long>(p.Name, p.TotalBytes)), total);
-            vm.BarTotal = total;
-            vm.BarRightText = Fmt.Size(total);
-            foreach (var p in programs) vm.Rows.Add(ProgramRow(p));
-            return vm;
+            return ProgramList("Programs", programs.Count + " installed programs on all drives  ·  sizes include the data each one keeps in AppData, ProgramData and Documents", programs);
+        }
+
+        ViewModel BuildProgramsOn(string drive)
+        {
+            var l = ProgramsOn(drive);
+            return ProgramList("Programs on " + Letter(drive), DriveName(drive) + "  ·  " + l.Count + " programs, largest first", l);
         }
 
         List<Segment> TopSegments(IEnumerable<KeyValuePair<string, long>> items, long total)
@@ -404,7 +613,7 @@ namespace SpaceSweep
             vm.BarTotal = Math.Max(1, p.TotalBytes);
             vm.BarRightText = Fmt.Size(p.TotalBytes);
 
-            vm.Rows.Add(new Row { Kind = RowKind.Header, Text = "PROGRAM FILES", SizeText = Fmt.Size(p.InstallBytes) });
+            vm.Rows.Add(new Row { Kind = RowKind.Header, Text = "Program files", SizeText = Fmt.Size(p.InstallBytes) });
             var inst = Analysis.FindAnywhere(scans.Values, p.InstallLocation);
             if (inst != null) vm.Rows.Add(FolderRow(inst, p.TotalBytes, inst.FullPath, Analysis.CatColors[0]));
             else if (p.InstallLocation.Length > 0)
@@ -412,7 +621,7 @@ namespace SpaceSweep
             else
                 vm.Rows.Add(new Row { Kind = RowKind.Note, Text = "Windows doesn't say where this program is installed. The size shown is Windows' own estimate." });
 
-            vm.Rows.Add(new Row { Kind = RowKind.Header, Text = "DATA IT KEEPS OUTSIDE ITS FOLDER (downloads, caches, assets, settings)", SizeText = Fmt.Size(p.DataBytes) });
+            vm.Rows.Add(new Row { Kind = RowKind.Header, Text = "Data it keeps outside its folder (downloads, caches, assets, settings)", SizeText = Fmt.Size(p.DataBytes) });
             int n = 0;
             foreach (var path in p.DataFolders)
             {
@@ -426,7 +635,7 @@ namespace SpaceSweep
 
             if (installed)
             {
-                vm.Rows.Add(new Row { Kind = RowKind.Header, Text = "REMOVE" });
+                vm.Rows.Add(new Row { Kind = RowKind.Header, Text = "Remove" });
                 vm.Rows.Add(new Row
                 {
                     Text = "Uninstall " + p.Name,
@@ -481,18 +690,33 @@ namespace SpaceSweep
             return row;
         }
 
+        List<Crumb> CrumbsFor(string path)
+        {
+            var list = new List<Crumb>();
+            string root = DriveOf(path);
+            if (root == null) return null;
+            string acc = root;
+            list.Add(new Crumb { Text = Letter(root), Click = () => NavigateTo(() => BuildFolder(root)) });
+            foreach (var part in path.Substring(root.Length).Split(new[] { '\\' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                acc = DirNode.Join(acc, part);
+                string target = acc;
+                list.Add(new Crumb { Text = part, Click = () => NavigateTo(() => BuildFolder(target)) });
+            }
+            return list;
+        }
+
         ViewModel BuildFolder(string path)
         {
             var n = Analysis.FindAnywhere(scans.Values, path);
             var vm = new ViewModel { Title = Path.GetFileName(path.TrimEnd('\\')) };
-            if (string.IsNullOrEmpty(vm.Title)) vm.Title = path;
+            if (string.IsNullOrEmpty(vm.Title)) vm.Title = DriveName(DriveOf(path) ?? path);
+            vm.Crumbs = CrumbsFor(path);
             if (n == null)
             {
-                vm.Subtitle = path;
                 vm.Rows.Add(new Row { Kind = RowKind.Note, Text = "This folder no longer exists." });
                 return vm;
             }
-            vm.Subtitle = n.FullPath + "  ·  " + Fmt.Count(n.TotalFiles) + " files";
             long bigSum = n.BigFiles == null ? 0 : n.BigFiles.Sum(f => f.Size);
             var items = new List<KeyValuePair<string, long>>();
             if (n.Children != null) items.AddRange(n.Children.Select(c => new KeyValuePair<string, long>(c.Name, c.Size)));
@@ -505,7 +729,7 @@ namespace SpaceSweep
             foreach (var sg in vm.Bar) colorOf[sg.Label] = sg.Color;
 
             if (n.Denied)
-                vm.Rows.Add(new Row { Kind = RowKind.Note, Text = "Some contents couldn't be read." + (Native.IsAdmin() ? "" : " Use “Run as admin” (top right) to include them.") });
+                vm.Rows.Add(new Row { Kind = RowKind.Note, Text = "Some contents couldn't be read." + (Native.IsAdmin() ? "" : " Use “Run as admin” (bottom left) to include them.") });
             if (n.Children != null)
                 foreach (var c in n.Children)
                 {
@@ -530,7 +754,7 @@ namespace SpaceSweep
             return vm;
         }
 
-        ViewModel BuildNodeList(string title, string subtitle, List<DirNode> nodes, Color color)
+        ViewModel BuildNodeList(string title, string subtitle, List<DirNode> nodes)
         {
             var vm = new ViewModel { Title = title, Subtitle = subtitle };
             var live = nodes.Where(x => x.Parent != null && x.Parent.Children != null && x.Parent.Children.Contains(x)).OrderByDescending(x => x.Size).ToList();
@@ -551,36 +775,77 @@ namespace SpaceSweep
             return vm;
         }
 
-        ViewModel BuildLeftovers()
+        void AddLeftoverRows(ViewModel vm, Analysis a, long total, Dictionary<string, Color> colorOf)
         {
-            var a = Cur;
-            var vm = new ViewModel
-            {
-                Title = "Possible leftovers",
-                Subtitle = "Folders that no installed program seems to own — often left behind by programs you removed"
-            };
-            vm.Bar = TopSegments(a.Leftovers.Select(l => new KeyValuePair<string, long>(l.Node.Name, l.Node.Size)), a.LeftoverBytes);
-            vm.BarTotal = Math.Max(1, a.LeftoverBytes);
-            vm.BarRightText = Fmt.Size(a.LeftoverBytes);
-            vm.Rows.Add(new Row { Kind = RowKind.Note, Text = "Matched by folder name, so check each one (open it) before deleting. Folders under 10 MB are not shown." });
-            var colorOf = new Dictionary<string, Color>();
-            foreach (var sg in vm.Bar) colorOf[sg.Label] = sg.Color;
             foreach (var l in a.Leftovers)
             {
                 Color c;
-                if (!colorOf.TryGetValue(l.Node.Name, out c)) c = Grey;
-                vm.Rows.Add(FolderRow(l.Node, a.LeftoverBytes, l.Where + "  ·  " + l.Node.FullPath, c));
+                if (!colorOf.TryGetValue(l.Node.FullPath, out c)) c = Grey;
+                vm.Rows.Add(FolderRow(l.Node, total, l.Where + "  ·  " + l.Node.FullPath, c));
             }
+        }
+
+        ViewModel BuildLeftovers()
+        {
+            var vm = new ViewModel { Title = "Possible leftovers", Subtitle = "Folders that no installed program seems to own — often left behind by programs you removed" };
+            var all = analyses.Values.SelectMany(a => a.Leftovers).ToList();
+            long total = all.Sum(l => l.Node.Size);
+            vm.Bar = TopSegments(all.Select(l => new KeyValuePair<string, long>(l.Node.FullPath, l.Node.Size)), total);
+            vm.BarTotal = Math.Max(1, total);
+            vm.BarRightText = Fmt.Size(total);
+            var colorOf = new Dictionary<string, Color>();
+            foreach (var sg in vm.Bar) colorOf[sg.Label] = sg.Color;
+            foreach (var sg in vm.Bar) if (sg.Label.Length > 3 && sg.Label[1] == ':') sg.Label = Path.GetFileName(sg.Label);
+            vm.Rows.Add(new Row { Kind = RowKind.Note, Text = "Matched by folder name, so open each one and check before deleting. Folders under 10 MB are not shown." });
+            foreach (var d in drives)
+            {
+                var a = Of(d);
+                if (a == null) continue;
+                vm.Rows.Add(new Row { Kind = RowKind.Header, Text = DriveName(d), SizeText = Fmt.Size(a.LeftoverBytes) });
+                AddLeftoverRows(vm, a, total, colorOf);
+                if (a.Leftovers.Count == 0) vm.Rows.Add(new Row { Kind = RowKind.Note, Text = "Nothing found on this drive." });
+            }
+            return vm;
+        }
+
+        ViewModel BuildLeftoversOn(string drive)
+        {
+            var a = Of(drive);
+            var vm = new ViewModel { Title = "Possible leftovers on " + Letter(drive), Subtitle = "Folders that no installed program seems to own" };
+            vm.Bar = TopSegments(a.Leftovers.Select(l => new KeyValuePair<string, long>(l.Node.FullPath, l.Node.Size)), a.LeftoverBytes);
+            vm.BarTotal = Math.Max(1, a.LeftoverBytes);
+            vm.BarRightText = Fmt.Size(a.LeftoverBytes);
+            var colorOf = new Dictionary<string, Color>();
+            foreach (var sg in vm.Bar) colorOf[sg.Label] = sg.Color;
+            foreach (var sg in vm.Bar) if (sg.Label.Length > 3 && sg.Label[1] == ':') sg.Label = Path.GetFileName(sg.Label);
+            vm.Rows.Add(new Row { Kind = RowKind.Note, Text = "Matched by folder name, so open each one and check before deleting." });
+            AddLeftoverRows(vm, a, a.LeftoverBytes, colorOf);
             if (a.Leftovers.Count == 0) vm.Rows.Add(new Row { Kind = RowKind.Note, Text = "No leftovers found on this drive. Nice and clean." });
             return vm;
         }
 
         ViewModel BuildLargestFiles()
         {
-            var a = Cur;
-            var files = Analysis.LargestFiles(a.Drive.Root, 100);
+            var vm = new ViewModel { Title = "Largest files", Subtitle = "The 50 biggest single files on each drive" };
+            var perDrive = drives.Where(d => Of(d) != null).Select(d => new KeyValuePair<string, List<FileEntry>>(d, Analysis.LargestFiles(Of(d).Drive.Root, 50))).ToList();
+            long total = perDrive.Sum(kv => kv.Value.Sum(f => f.Size));
+            vm.Bar = perDrive.Select((kv, i) => new Segment { Label = Letter(kv.Key), Bytes = kv.Value.Sum(f => f.Size), Color = Palette[i % Palette.Length] }).ToList();
+            vm.BarTotal = Math.Max(1, total);
+            vm.BarRightText = Fmt.Size(total);
+            foreach (var kv in perDrive)
+            {
+                vm.Rows.Add(new Row { Kind = RowKind.Header, Text = DriveName(kv.Key), SizeText = Fmt.Size(kv.Value.Sum(f => f.Size)) });
+                long max = kv.Value.Count > 0 ? kv.Value[0].Size : 0;
+                foreach (var f in kv.Value) vm.Rows.Add(FileRow(f, max, true));
+            }
+            return vm;
+        }
+
+        ViewModel BuildFilesOf(string drive)
+        {
+            var files = Analysis.LargestFiles(Of(drive).Drive.Root, 50);
             long total = files.Sum(f => f.Size);
-            var vm = new ViewModel { Title = "Largest files", Subtitle = "The biggest single files on " + a.Drive.Drive.TrimEnd('\\') };
+            var vm = new ViewModel { Title = "Largest files on " + Letter(drive), Subtitle = DriveName(drive) };
             vm.Bar = TopSegments(files.Select(f => new KeyValuePair<string, long>(f.Name, f.Size)), total);
             vm.BarTotal = Math.Max(1, total);
             vm.BarRightText = Fmt.Size(total);
@@ -588,14 +853,14 @@ namespace SpaceSweep
             return vm;
         }
 
-        ViewModel BuildWindows()
+        ViewModel BuildWindows(string drive)
         {
-            var a = Cur;
+            var a = Of(drive);
             var vm = new ViewModel { Title = "Windows & system", Subtitle = "Don't delete things here by hand — use Disk Cleanup instead" };
             vm.Rows.Add(new Row
             {
                 Text = "Disk Cleanup", SubText = "Windows' own tool for removing update leftovers, old Windows installs and system caches safely",
-                IconGlyph = GSystem, Marker = Analysis.CatColors[4], Open = () => Launch("cleanmgr.exe", ""),
+                IconGlyph = GSystem, Marker = Theme.Accent, Open = () => Launch("cleanmgr.exe", ""),
                 Buttons = { new RowButton { Text = "Open", Primary = true, Click = () => Launch("cleanmgr.exe", "") } }
             });
             if (a.WindowsNode != null) vm.Rows.Add(FolderRow(a.WindowsNode, 0, a.WindowsNode.FullPath, Analysis.CatColors[4]));
@@ -618,14 +883,14 @@ namespace SpaceSweep
             return vm;
         }
 
-        ViewModel BuildRecycle()
+        ViewModel BuildRecycle(string drive)
         {
-            var a = Cur;
+            var a = Of(drive);
             long size = a.RecycleNode != null ? a.RecycleNode.Size : 0;
             var vm = new ViewModel { Title = "Recycle Bin", Subtitle = "Deleted files still take up space until the Recycle Bin is emptied" };
             vm.Rows.Add(new Row
             {
-                Text = "Recycle Bin on " + a.Drive.Drive.TrimEnd('\\'), SizeText = Fmt.Size(size), IconGlyph = GDelete, Marker = Analysis.CatColors[5],
+                Text = "Recycle Bin on " + Letter(drive), SizeText = Fmt.Size(size), IconGlyph = GDelete, Marker = Analysis.CatColors[5],
                 Open = EmptyRecycleBin,
                 Buttons = { new RowButton { Glyph = GDelete, Text = "Empty Recycle Bin", Primary = true, Danger = true, Click = EmptyRecycleBin } }
             });
@@ -651,279 +916,6 @@ namespace SpaceSweep
             return vm;
         }
 
-        // ------------------------------------------------------------------ actions
-        void ShowInExplorer(string path, bool select)
-        {
-            try
-            {
-                if (select) Process.Start("explorer.exe", "/select,\"" + path + "\"");
-                else Process.Start("explorer.exe", "\"" + path + "\"");
-            }
-            catch (Exception ex) { ShowError("Couldn't open File Explorer:\n\n" + ex.Message); }
-        }
-
-        void Launch(string file, string args)
-        {
-            try { Process.Start(new ProcessStartInfo(file, args) { UseShellExecute = true }); }
-            catch (Exception ex) { ShowError("Couldn't start " + file + ":\n\n" + ex.Message); }
-        }
-
-        static string ProtectedReason(string path)
-        {
-            path = path.TrimEnd('\\');
-            if (path.Length <= 2) return "it is a whole drive";
-            string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
-            if (win.Length > 0 && (path.Equals(win, StringComparison.OrdinalIgnoreCase) || path.StartsWith(win + "\\", StringComparison.OrdinalIgnoreCase)))
-                return "it is part of Windows. Use Disk Cleanup instead";
-            if (path.IndexOf(@"\WindowsApps", StringComparison.OrdinalIgnoreCase) >= 0)
-                return "it belongs to Microsoft Store apps. Uninstall the app from Windows Settings instead";
-            var important = new List<string>();
-            Action<Environment.SpecialFolder> add = f => { string p = Environment.GetFolderPath(f); if (!string.IsNullOrEmpty(p)) important.Add(p.TrimEnd('\\')); };
-            add(Environment.SpecialFolder.ProgramFiles); add(Environment.SpecialFolder.ProgramFilesX86);
-            add(Environment.SpecialFolder.CommonApplicationData); add(Environment.SpecialFolder.UserProfile);
-            add(Environment.SpecialFolder.ApplicationData); add(Environment.SpecialFolder.LocalApplicationData);
-            add(Environment.SpecialFolder.MyDocuments); add(Environment.SpecialFolder.Desktop);
-            add(Environment.SpecialFolder.MyPictures); add(Environment.SpecialFolder.MyMusic);
-            add(Environment.SpecialFolder.MyVideos); add(Environment.SpecialFolder.CommonProgramFiles);
-            add(Environment.SpecialFolder.CommonProgramFilesX86); add(Environment.SpecialFolder.CommonDocuments);
-            add(Environment.SpecialFolder.StartMenu); add(Environment.SpecialFolder.CommonStartMenu);
-            string up = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            if (up.Length > 0)
-            {
-                important.Add(Path.GetDirectoryName(up).TrimEnd('\\'));          // C:\Users
-                important.Add(Path.Combine(up, "Downloads"));
-                important.Add(Path.Combine(up, "AppData"));
-                important.Add(Path.Combine(up, @"AppData\LocalLow"));
-                important.Add(Path.Combine(up, "OneDrive"));
-            }
-            string pf64 = Environment.GetEnvironmentVariable("ProgramW6432");
-            if (!string.IsNullOrEmpty(pf64)) important.Add(pf64.TrimEnd('\\'));
-            foreach (var p in important)
-                if (path.Equals(p, StringComparison.OrdinalIgnoreCase))
-                    return "it is an important Windows folder (you can delete things inside it)";
-            string name = Path.GetFileName(path);
-            if (path.Length > 3 && Path.GetDirectoryName(path) != null && Path.GetDirectoryName(path).Length <= 3)
-            {
-                foreach (var n in new[] { "$Recycle.Bin", "System Volume Information", "Recovery", "Boot", "Users", "ProgramData", "Program Files", "Program Files (x86)", "Windows" })
-                    if (name.Equals(n, StringComparison.OrdinalIgnoreCase)) return "it is a system folder";
-            }
-            return null;
-        }
-
-        void DeleteFolder(DirNode n)
-        {
-            string path = n.FullPath;
-            string why = ProtectedReason(path);
-            if (why != null)
-            {
-                MessageBox.Show(this, "SpaceSweep won't delete this folder because " + why + ".\n\n" + path, "SpaceSweep", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
-            bool permanent = (Control.ModifierKeys & Keys.Shift) == Keys.Shift;
-            string msg = (permanent ? "Permanently delete this folder? This can't be undone.\n\n" : "Move this folder to the Recycle Bin?\n\n") +
-                         path + "\n\n" + Fmt.Size(n.Size) + "  ·  " + Fmt.Count(n.TotalFiles) + " files" +
-                         (permanent ? "" : "\n\nThe space is freed when you empty the Recycle Bin. (Hold Shift while clicking Delete to delete permanently.)");
-            if (MessageBox.Show(this, msg, "SpaceSweep", MessageBoxButtons.YesNo, permanent ? MessageBoxIcon.Warning : MessageBoxIcon.Question) != DialogResult.Yes) return;
-            long before = n.Size;
-            try
-            {
-                FileSystem.DeleteDirectory(path, UIOption.AllDialogs,
-                    permanent ? RecycleOption.DeletePermanently : RecycleOption.SendToRecycleBin, UICancelOption.DoNothing);
-            }
-            catch (Exception ex)
-            {
-                ShowError("Couldn't delete everything in\n" + path + "\n\n" + ex.Message + "\n\nIf a program is using these files, close it and try again.");
-            }
-            Cursor = Cursors.WaitCursor;
-            try
-            {
-                if (!Directory.Exists(path)) Tree.Remove(n);
-                else if (n.Parent != null) Tree.Replace(n, new Scanner().Scan(path));
-                var remaining = Directory.Exists(path) ? Analysis.FindAnywhere(scans.Values, path) : null;
-                long freed = before - (remaining != null ? remaining.Size : 0);
-                AfterChange(!permanent);
-                if (freed > 0)
-                    screen.Toast(permanent ? "Deleted " + Fmt.Size(freed) : "Moved " + Fmt.Size(freed) + " to the Recycle Bin — empty it to free the space");
-            }
-            finally { Cursor = Cursors.Default; }
-        }
-
-        void DeleteFile(FileEntry f)
-        {
-            string path = f.FullPath;
-            string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
-            if (f.Dir.Parent == null || (win.Length > 0 && path.StartsWith(win + "\\", StringComparison.OrdinalIgnoreCase)))
-            {
-                MessageBox.Show(this, "SpaceSweep won't delete system files.\n\n" + path, "SpaceSweep", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
-            bool permanent = (Control.ModifierKeys & Keys.Shift) == Keys.Shift;
-            string msg = (permanent ? "Permanently delete this file? This can't be undone.\n\n" : "Move this file to the Recycle Bin?\n\n") + path + "\n\n" + Fmt.Size(f.Size);
-            if (MessageBox.Show(this, msg, "SpaceSweep", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-            try
-            {
-                FileSystem.DeleteFile(path, UIOption.AllDialogs,
-                    permanent ? RecycleOption.DeletePermanently : RecycleOption.SendToRecycleBin, UICancelOption.DoNothing);
-            }
-            catch (Exception ex) { ShowError("Couldn't delete the file:\n\n" + ex.Message); }
-            if (!File.Exists(path))
-            {
-                Tree.RemoveFile(f);
-                AfterChange(!permanent);
-                screen.Toast(permanent ? "Deleted " + Fmt.Size(f.Size) : "Moved " + Fmt.Size(f.Size) + " to the Recycle Bin — empty it to free the space");
-            }
-        }
-
-        /// <summary>After deleting: refresh free space, the Recycle Bin size and every open view.</summary>
-        void AfterChange(bool recycleChanged)
-        {
-            foreach (var s in scans.Values)
-            {
-                try { var di = new DriveInfo(s.Drive); s.FreeBytes = di.TotalFreeSpace; s.TotalBytes = di.TotalSize; } catch { }
-                if (recycleChanged)
-                {
-                    var rb = s.Root.Child("$Recycle.Bin");
-                    try
-                    {
-                        if (rb != null) Tree.Replace(rb, new Scanner().Scan(rb.FullPath));
-                        else if (Directory.Exists(Path.Combine(s.Drive, "$Recycle.Bin")))
-                        {
-                            var fresh = new Scanner().Scan(Path.Combine(s.Drive, "$Recycle.Bin"));
-                            fresh.Name = "$Recycle.Bin";
-                            fresh.Parent = s.Root;
-                            if (s.Root.Children == null) s.Root.Children = new List<DirNode>();
-                            s.Root.Children.Add(fresh);
-                            for (var x = s.Root; x != null; x = x.Parent) { x.Size += fresh.Size; x.TotalFiles += fresh.TotalFiles; }
-                        }
-                    }
-                    catch { }
-                }
-            }
-            Reanalyze();
-            UpdateStatus();
-            screen.RefreshAll();
-        }
-
-        void EmptyRecycleBin()
-        {
-            try { Native.SHEmptyRecycleBinW(Handle, null, 0); } catch (Exception ex) { ShowError(ex.Message); }
-            AfterChange(true);
-        }
-
-        void RestartAsAdmin()
-        {
-            try
-            {
-                Process.Start(new ProcessStartInfo(Application.ExecutablePath) { UseShellExecute = true, Verb = "runas" });
-                Close();
-            }
-            catch { /* user said no */ }
-        }
-
-        // ------------------------------------------------------------------ uninstall
-        void Uninstall(InstalledProgram p)
-        {
-            if (watching != null)
-            {
-                MessageBox.Show(this, "Still waiting for the uninstaller of " + watching.Name + ". Finish that one first (or click “Stop waiting”).", "SpaceSweep");
-                return;
-            }
-            if (!p.CanUninstall)
-            {
-                if (MessageBox.Show(this, p.Name + " didn't register an uninstaller.\n\nOpen Windows Settings > Apps instead?", "SpaceSweep", MessageBoxButtons.YesNo) == DialogResult.Yes)
-                    Launch("ms-settings:appsfeatures", "");
-                return;
-            }
-            string data = p.DataBytes > 0 ? "\n\nSpaceSweep also found " + Fmt.Size(p.DataBytes) + " of data it keeps outside its folder. Uninstallers usually leave that behind — you'll get a list afterwards." : "";
-            if (MessageBox.Show(this, "Uninstall " + p.Name + "?\n\nThe program's own uninstaller will open. Follow its steps." + data,
-                "SpaceSweep", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-            Process proc;
-            try { proc = ProgramCatalog.StartUninstall(p); }
-            catch (Exception ex) { ShowError("Couldn't start the uninstaller:\n\n" + ex.Message); return; }
-            if (proc == null) return;
-            watching = p;
-            watchStart = DateTime.Now;
-            screen.BannerText = "Waiting for the uninstaller of " + p.Name + " to finish…";
-            screen.BannerButtons.Clear();
-            screen.BannerButtons.Add(new RowButton { Text = "Stop waiting", Click = StopWatching });
-            screen.Invalidate();
-            watchTimer.Start();
-        }
-
-        void StopWatching()
-        {
-            watchTimer.Stop();
-            watching = null;
-            screen.BannerText = null;
-            screen.BannerButtons.Clear();
-            screen.Invalidate();
-        }
-
-        void CheckUninstall()
-        {
-            var p = watching;
-            if (p == null) { watchTimer.Stop(); return; }
-            if (ProgramCatalog.StillInstalled(p))
-            {
-                if ((DateTime.Now - watchStart).TotalMinutes > 60) StopWatching();
-                return;
-            }
-            StopWatching();
-            OnUninstalled(p);
-        }
-
-        void OnUninstalled(InstalledProgram p)
-        {
-            var paths = new List<string>();
-            if (p.InstallLocation.Length > 0) paths.Add(p.InstallLocation);
-            paths.AddRange(p.DataFolders);
-            programs.Remove(p);
-            screen.Busy = true;
-            screen.BusyTitle = "Checking what " + p.Name + " left behind…";
-            screen.BusyLine1 = "";
-            screen.BusyLine2 = "";
-            screen.BusyProgress = 0;
-            var nodes = paths.Select(x => Analysis.FindAnywhere(scans.Values, x)).ToList();
-            Task.Factory.StartNew(() =>
-            {
-                var fresh = new List<KeyValuePair<DirNode, DirNode>>();
-                for (int i = 0; i < paths.Count; i++)
-                {
-                    var old = nodes[i];
-                    if (old == null) continue;
-                    DirNode f = Directory.Exists(paths[i]) ? new Scanner().Scan(paths[i]) : null;
-                    fresh.Add(new KeyValuePair<DirNode, DirNode>(old, f));
-                }
-                return fresh;
-            }).ContinueWith(t =>
-            {
-                screen.Busy = false;
-                if (!t.IsFaulted)
-                    foreach (var kv in t.Result)
-                    {
-                        if (kv.Value == null) Tree.Remove(kv.Key);
-                        else if (kv.Key.Parent != null) Tree.Replace(kv.Key, kv.Value);
-                    }
-                AfterChange(false);
-                var still = paths.Where(Directory.Exists).ToList();
-                NavigateTo(() => BuildLeftBehind(p, still));
-                screen.Toast(p.Name + " was uninstalled");
-            }, TaskScheduler.FromCurrentSynchronizationContext());
-        }
-
-        // ------------------------------------------------------------------ misc
-        void ShowError(string msg)
-        {
-            Log("ERROR: " + msg);
-            if (shotDir != null) return;
-            MessageBox.Show(this, msg, "SpaceSweep", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        }
-
-        void Log(string s)
-        {
-            log.AppendLine(s);
-        }
-
         // ------------------------------------------------------------------ self-test (used by the GitHub build)
         void Shot(string name)
         {
@@ -945,41 +937,45 @@ namespace SpaceSweep
         void RunShots()
         {
             Directory.CreateDirectory(shotDir);
-            var a = Cur;
-            Step("home", () => Shot("01-home.png"));
-            Step("home-programs", () =>
+            Step("overview", () => { ShowOverview(); Shot("01-overview.png"); });
+            Step("overview-programs", () =>
             {
                 int idx = screen.Current.Rows.FindIndex(r => r.Tag is InstalledProgram);
-                if (idx >= 0) screen.SelectRow(Math.Min(screen.Current.Rows.Count - 1, idx + 6));
-                Shot("02-home-programs.png");
+                if (idx >= 0) screen.SelectRow(Math.Min(screen.Current.Rows.Count - 1, idx + 5));
+                Shot("02-overview-programs.png");
                 screen.SelectRow(0);
             });
-            Step("your-files", () => { OpenCategory(Cat.User); Shot("03-your-files.png"); screen.Back(); });
+            for (int i = 0; i < drives.Count && i < 3; i++)
+            {
+                string d = drives[i];
+                int k = i;
+                Step("drive " + d, () => { OpenDrive(d, false); Shot("03-drive-" + d[0] + ".png"); });
+            }
+            Step("your-files", () => { OpenDrive(systemDrive, false); OpenCategory(systemDrive, Cat.User); Shot("04-your-files.png"); });
             Step("leftovers", () =>
             {
-                OpenCategory(Cat.Leftovers);
-                Shot("04-leftovers.png");
-                var first = screen.Current.Rows.FirstOrDefault(r => r.Tag is DirNode);
+                ShowRootView(BuildLeftovers, "leftovers");
+                Shot("05-leftovers.png");
+                var first = screen.Current.Rows.FirstOrDefault(r => r.Tag is DirNode && ((DirNode)r.Tag).Name.StartsWith("Lumina")) ??
+                            screen.Current.Rows.FirstOrDefault(r => r.Tag is DirNode);
                 if (first != null)
                 {
                     first.Open();
-                    Shot("05-folder.png");
                     var sub = screen.Current.Rows.FirstOrDefault(r => r.Tag is DirNode);
-                    if (sub != null) { sub.Open(); Shot("06-subfolder.png"); screen.Back(); }
-                    screen.Back();
+                    if (sub != null) { sub.Open(); Shot("06-folder-crumbs.png"); }
                 }
-                screen.Back();
             });
             Step("program", () =>
             {
-                var p = programs.FirstOrDefault(x => x.DataBytes > 0) ?? programs.FirstOrDefault();
-                if (p != null) { NavigateTo(() => BuildProgram(p)); Shot("07-program.png"); screen.Back(); }
+                var p = programs.FirstOrDefault(x => x.Name.StartsWith("Wondershare")) ?? programs.FirstOrDefault(x => x.DataBytes > 0) ?? programs.FirstOrDefault();
+                if (p != null) { ShowRootView(BuildPrograms, "programs"); NavigateTo(() => BuildProgram(p)); Shot("07-program.png"); }
             });
-            Step("files", () => { NavigateTo(BuildLargestFiles); Shot("08-largest-files.png"); screen.Back(); });
-            Step("windows", () => { OpenCategory(Cat.Windows); Shot("09-windows.png"); screen.Back(); });
-            Step("apps", () => { OpenCategory(Cat.Apps); Shot("10-applications.png"); screen.Back(); });
+            Step("programs", () => { ShowRootView(BuildPrograms, "programs"); Shot("08-programs.png"); });
+            Step("files", () => { ShowRootView(BuildLargestFiles, "files"); Shot("09-largest-files.png"); });
+            Step("windows", () => { OpenDrive(systemDrive, false); OpenCategory(systemDrive, Cat.Windows); Shot("10-windows.png"); });
             Step("banner", () =>
             {
+                ShowOverview();
                 screen.BannerText = "Waiting for the uninstaller of Example App to finish…";
                 screen.BannerButtons.Add(new RowButton { Text = "Stop waiting" });
                 screen.Toast("Moved 1.20 GB to the Recycle Bin — empty it to free the space");
@@ -987,28 +983,21 @@ namespace SpaceSweep
                 screen.BannerText = null;
                 screen.BannerButtons.Clear();
             });
-            Step("helpers", () =>
-            {
-                Log("ProtectedReason(C:\\Windows\\System32) = " + ProtectedReason(@"C:\Windows\System32"));
-                Log("ProtectedReason(C:\\Users) = " + ProtectedReason(@"C:\Users"));
-                Log("ProtectedReason(Documents\\X) = " + ProtectedReason(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "X")));
-                Log("Split(\"C:\\Program Files\\A B\\unins000.exe\" /S) = " + string.Join(" | ", ProgramCatalog.SplitCommand("\"C:\\Program Files\\A B\\unins000.exe\" /S")));
-                Log("Split(MsiExec.exe /I{123}) = " + string.Join(" | ", ProgramCatalog.SplitCommand("MsiExec.exe /I{123}")));
-                Log("Size(14.17GB) = " + Fmt.Size(15215000000L) + "; Size(366MB) = " + Fmt.Size(383900000L));
-            });
 
+            foreach (var a in analyses.Values)
+            {
+                Log("");
+                Log("CATEGORIES on " + a.Drive.Drive + " (" + a.Drive.VolumeLabel + ")");
+                for (int i = 0; i < a.CatBytes.Length; i++) Log("  " + Analysis.CatNames[i] + ": " + Fmt.Size(a.CatBytes[i]));
+                Log("  Free: " + Fmt.Size(a.Drive.FreeBytes) + "  Total: " + Fmt.Size(a.Drive.TotalBytes) + "  Unaccounted: " + Fmt.Size(a.Unaccounted));
+                Log("  LEFTOVERS (" + a.Leftovers.Count + "):");
+                foreach (var l in a.Leftovers.Take(20)) Log("    " + Fmt.Size(l.Node.Size).PadLeft(10) + "  " + l.Where + "  " + l.Node.FullPath);
+            }
             Log("");
-            Log("CATEGORIES on " + a.Drive.Drive);
-            for (int i = 0; i < a.CatBytes.Length; i++) Log("  " + Analysis.CatNames[i] + ": " + Fmt.Size(a.CatBytes[i]));
-            Log("  Free: " + Fmt.Size(a.Drive.FreeBytes) + "  Total: " + Fmt.Size(a.Drive.TotalBytes) + "  Unaccounted: " + Fmt.Size(a.Unaccounted));
-            Log("");
-            Log("PROGRAMS (" + programs.Count + "), top 30:");
-            foreach (var p in programs.Take(30))
+            Log("PROGRAMS (" + programs.Count + "), top 15:");
+            foreach (var p in programs.Take(15))
                 Log(string.Format("  {0,-55} {1,10} measured={2} data={3} [{4}]", p.Name, Fmt.Size(p.TotalBytes), p.SizeMeasured, Fmt.Size(p.DataBytes),
                     string.Join("; ", p.DataFolders.Take(4))));
-            Log("");
-            Log("LEFTOVERS (" + a.Leftovers.Count + "):");
-            foreach (var l in a.Leftovers.Take(40)) Log("  " + Fmt.Size(l.Node.Size).PadLeft(10) + "  " + l.Where + "  " + l.Node.FullPath);
             FinishShots(true);
         }
 
@@ -1035,7 +1024,8 @@ namespace SpaceSweep
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
-            if (scanner != null) scanner.Cancel = true;
+            var r = running;
+            if (r != null) foreach (var sc in r.Values) sc.Cancel = true;
             base.OnFormClosing(e);
         }
     }
