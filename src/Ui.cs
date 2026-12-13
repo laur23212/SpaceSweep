@@ -118,7 +118,7 @@ namespace SpaceSweep
     /// <summary>The whole window is painted by this one control.</summary>
     public sealed class StorageScreen : Control
     {
-        Font fTitle, fSub, fRow, fRowSub, fSize, fHeader, fSmall, fNav, fNavSub, fGlyph, fGlyphBig, fGlyphNav, fBrand, fRing, fRingSmall, fDrive;
+        Font fTitle, fSub, fRow, fRowSub, fSize, fHeader, fSmall, fNav, fNavSub, fGlyph, fGlyphBig, fGlyphNav, fGlyphSmall, fBrand, fRing, fRingSmall, fDrive;
         string glyphFamily;
         float s = 1f;
 
@@ -205,6 +205,7 @@ namespace SpaceSweep
                 fGlyph = new Font(glyphFamily, 11f);
                 fGlyphBig = new Font(glyphFamily, 13f);
                 fGlyphNav = new Font(glyphFamily, 11.5f);
+                fGlyphSmall = new Font(glyphFamily, 7f);
             }
         }
 
@@ -800,7 +801,7 @@ namespace SpaceSweep
                     {
                         string sep = glyphFamily != null ? "" : "›";
                         var gw = S(16);
-                        DrawTextRect(g, sep, glyphFamily != null ? fNavSub : fSub, Theme.Faint, new RectangleF(cx, sy, gw, S(20)), StringAlignment.Center, StringAlignment.Center);
+                        DrawTextRect(g, sep, glyphFamily != null ? fGlyphSmall : fSub, Theme.Faint, new RectangleF(cx, sy + S(1), gw, S(20)), StringAlignment.Center, StringAlignment.Center);
                         cx += gw + S(4);
                     }
                 }
@@ -866,14 +867,14 @@ namespace SpaceSweep
             float x = area.X;
             foreach (var sg in segs)
             {
-                if (sg.Bytes <= 0) continue;
+                if (sg.Bytes < 1024L * 1024) continue;
                 string t = sg.Label + "  " + Fmt.Size(sg.Bytes);
                 var tw = g.MeasureString(t, fRowSub).Width;
                 if (x + tw + S(18) > area.Right) break;
                 float cy = area.Y + area.Height / 2f;
                 using (var b = new SolidBrush(sg.Color)) g.FillEllipse(b, x, cy - S(4), S(8), S(8));
                 DrawTextRect(g, t, fRowSub, Theme.Dim, new RectangleF(x + S(12), area.Y, tw + S(4), area.Height), StringAlignment.Near, StringAlignment.Center, StringTrimming.None);
-                x += tw + S(30);
+                x += tw + S(22);
             }
         }
 
