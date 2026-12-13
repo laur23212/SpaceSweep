@@ -17,7 +17,7 @@ if not exist "%CSC%" (
   /out:SpaceSweep.exe ^
   /win32manifest:src\app.manifest ^
   /win32icon:src\app.ico ^
-  /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:Microsoft.VisualBasic.dll ^
+  /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:Microsoft.VisualBasic.dll /r:System.Web.Extensions.dll ^
   src\*.cs
 set ERR=%ERRORLEVEL%
 

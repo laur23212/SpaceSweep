@@ -81,6 +81,7 @@ namespace SpaceSweep
             screen.Focus();
             FindDrives();
             BuildNav();
+            StartupUpdateWork();
             StartScan(drives, null);
         }
 
@@ -146,13 +147,26 @@ namespace SpaceSweep
             long left = analyses.Values.Sum(a => a.LeftoverBytes);
             nav.Add(new NavItem { Key = "leftovers", Glyph = GBroom, Text = "Leftovers", Sub = analyses.Count > 0 ? Fmt.Size(left) + " to check" : null, Click = () => ShowRootView(BuildLeftovers, "leftovers") });
             nav.Add(new NavItem { Key = "files", Glyph = GFile, Text = "Largest files", Click = () => ShowRootView(BuildLargestFiles, "files") });
+            nav.Add(new NavItem { Key = "running", Glyph = GTask, Text = "Running programs", Sub = "Find and end a program", Click = () => ShowRootView(BuildRunning, "running", true) });
+            nav.Add(new NavItem { Text = "App" });
+            nav.Add(new NavItem
+            {
+                Key = "settings", Glyph = GGear, Text = "Settings",
+                Sub = available != null ? "Update " + available.Version + " available" : "Updates and install",
+                Click = () => ShowRootView(BuildSettings, "settings", true)
+            });
             screen.Nav = nav;
             screen.Invalidate();
         }
 
         void ShowRootView(Func<ViewModel> builder, string key)
         {
-            if (screen.Busy || analyses.Count == 0) return;
+            ShowRootView(builder, key, false);
+        }
+
+        void ShowRootView(Func<ViewModel> builder, string key, bool worksWithoutScan)
+        {
+            if (screen.Busy || (analyses.Count == 0 && !worksWithoutScan)) return;
             var vm = builder();
             vm.Rebuild = builder;
             vm.NavKey = key;
@@ -181,6 +195,7 @@ namespace SpaceSweep
         {
             if (screen.Busy) return;
             string key = screen.Current != null ? screen.Current.NavKey : null;
+            if (key == "running" || key == "settings") { screen.RefreshAll(); return; }
             if (key != null && key.StartsWith("drive:")) StartScan(new List<string> { key.Substring(6) }, key.Substring(6));
             else StartScan(drives, null);
         }
@@ -539,6 +554,7 @@ namespace SpaceSweep
             if (pd != null && !pd.Equals(systemDrive, StringComparison.OrdinalIgnoreCase)) sub.Add("on " + Letter(pd));
             if (p.InstallBytes > 0 && p.DataBytes > 0) sub.Add("program " + Fmt.Size(p.InstallBytes) + " + data " + Fmt.Size(p.DataBytes));
             else if (!p.SizeMeasured && p.InstallBytes > 0) sub.Add("size as reported by Windows");
+            if (p.SharedBytes > 0) sub.Add("shares " + Fmt.Size(p.SharedBytes) + " with other " + (p.Publisher.Length > 0 ? p.Publisher : "") + " programs");
             var row = new Row
             {
                 Text = p.Name,
@@ -631,7 +647,19 @@ namespace SpaceSweep
                 n++;
             }
             if (n == 0) vm.Rows.Add(new Row { Kind = RowKind.Note, Text = "No separate data folders found for this program." });
-            else vm.Rows.Add(new Row { Kind = RowKind.Note, Text = "Matched by name — a folder can belong to several programs from the same company. Check before deleting." });
+            else vm.Rows.Add(new Row { Kind = RowKind.Note, Text = "Matched by folder name. Open a folder and check it before deleting." });
+
+            if (p.SharedFolders.Count > 0)
+            {
+                vm.Rows.Add(new Row { Kind = RowKind.Header, Text = "Shared with other " + (p.Publisher.Length > 0 ? p.Publisher : "") + " programs (not counted above)", SizeText = Fmt.Size(p.SharedBytes) });
+                foreach (var path in p.SharedFolders)
+                {
+                    var node = Analysis.FindAnywhere(scans.Values, path);
+                    if (node != null) vm.Rows.Add(FolderRow(node, 0, node.FullPath, Grey));
+                }
+                var others = programs.Where(o => o != p && o.SharedFolders.Intersect(p.SharedFolders, StringComparer.OrdinalIgnoreCase).Any()).Select(o => o.Name).ToList();
+                if (others.Count > 0) vm.Rows.Add(new Row { Kind = RowKind.Note, Text = "Also used by: " + string.Join(", ", others) });
+            }
 
             if (installed)
             {
@@ -643,6 +671,14 @@ namespace SpaceSweep
                     IconGlyph = GDelete, Marker = Danger,
                     Open = () => Uninstall(p),
                     Buttons = { new RowButton { Glyph = GDelete, Text = "Uninstall", Primary = true, Danger = true, Click = () => Uninstall(p) } }
+                });
+                vm.Rows.Add(new Row
+                {
+                    Text = "Force remove",
+                    SubText = "If the uninstaller is broken or missing: ends the program and removes its folders, services, shortcuts and Windows entry",
+                    IconGlyph = GStop, Marker = Danger,
+                    Open = () => ShowForceRemove(p),
+                    Buttons = { new RowButton { Glyph = GStop, Text = "Force remove", Danger = true, Click = () => ShowForceRemove(p) } }
                 });
             }
             return vm;
@@ -983,6 +1019,8 @@ namespace SpaceSweep
                 screen.BannerText = null;
                 screen.BannerButtons.Clear();
             });
+
+            RunToolShots();
 
             foreach (var a in analyses.Values)
             {

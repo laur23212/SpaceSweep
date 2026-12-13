@@ -8,7 +8,7 @@ using System.Windows.Forms;
 
 namespace SpaceSweep
 {
-    public enum RowKind { Item, Header, Note, Drive }
+    public enum RowKind { Item, Header, Note, Drive, Para }
 
     public sealed class RowButton
     {
@@ -40,6 +40,8 @@ namespace SpaceSweep
         public List<Segment> Segments;
         public long SegTotal;
         public string RingText;
+        // Para rows: measured height cache
+        internal int CachedW = -1, CachedH;
     }
 
     public sealed class Segment
@@ -78,6 +80,11 @@ namespace SpaceSweep
         public int Selected;
         public float Scroll;
         public string NavKey;
+        // Type-to-search
+        public bool Searchable;
+        public string SearchHint = "Type to search";
+        public string Filter = "";
+        public List<Row> AllRows;
     }
 
     public static class Fmt
@@ -118,9 +125,11 @@ namespace SpaceSweep
     /// <summary>The whole window is painted by this one control.</summary>
     public sealed class StorageScreen : Control
     {
-        Font fTitle, fSub, fRow, fRowSub, fSize, fHeader, fSmall, fNav, fNavSub, fGlyph, fGlyphBig, fGlyphNav, fGlyphSmall, fBrand, fRing, fRingSmall, fDrive;
+        Font fTitle, fSub, fRow, fRowSub, fSize, fHeader, fSmall, fNav, fNavSub, fGlyph, fGlyphBig, fGlyphNav, fGlyphSmall, fPara, fBrand, fRing, fRingSmall, fDrive;
         string glyphFamily;
         float s = 1f;
+        Bitmap measureBmp;
+        Graphics measureG;
 
         public ViewModel Current;
         readonly Stack<ViewModel> history = new Stack<ViewModel>();
@@ -132,6 +141,7 @@ namespace SpaceSweep
         readonly ToolTip tip = new ToolTip();
         string lastTip;
         Bitmap bgCache;
+        int lastBlink;
 
         public List<NavItem> Nav = new List<NavItem>();
         public List<RowButton> SideButtons = new List<RowButton>();
@@ -200,6 +210,10 @@ namespace SpaceSweep
             fRing = new Font("Segoe UI Semibold", 15f);
             fRingSmall = new Font("Segoe UI", 8f);
             fDrive = new Font("Segoe UI Semibold", 13f);
+            fPara = new Font("Segoe UI", 9.5f);
+            measureBmp = new Bitmap(1, 1);
+            measureG = Graphics.FromImage(measureBmp);
+            measureG.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
             if (glyphFamily != null)
             {
                 fGlyph = new Font(glyphFamily, 11f);
@@ -259,6 +273,7 @@ namespace SpaceSweep
             if (vm == null) return old;
             vm.Rebuild = old.Rebuild;
             if (vm.NavKey == null) vm.NavKey = old.NavKey;
+            if (vm.Searchable) { vm.Filter = old.Filter ?? ""; ApplyFilter(vm); }
             vm.Selected = Math.Min(old.Selected, Math.Max(0, vm.Rows.Count - 1));
             vm.Scroll = old.Scroll;
             return vm;
@@ -267,6 +282,7 @@ namespace SpaceSweep
         void SetCurrent(ViewModel vm)
         {
             Current = vm;
+            if (vm != null && vm.Searchable && vm.AllRows == null) ApplyFilter(vm);
             if (vm != null)
             {
                 scrollTarget = vm.Scroll;
@@ -275,6 +291,47 @@ namespace SpaceSweep
             }
             hoverRow = -1;
             Invalidate();
+        }
+
+        /// <summary>Shows only the rows whose text contains every typed word.</summary>
+        static void ApplyFilter(ViewModel vm)
+        {
+            if (vm.AllRows == null) vm.AllRows = vm.Rows;
+            string f = (vm.Filter ?? "").Trim();
+            if (f.Length == 0) { vm.Rows = vm.AllRows; return; }
+            var words = f.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            var rows = new List<Row>();
+            foreach (var r in vm.AllRows)
+            {
+                if (r.Kind != RowKind.Item) continue;
+                string hay = r.Text + " " + (r.SubText ?? "");
+                bool all = true;
+                foreach (var w in words) if (hay.IndexOf(w, StringComparison.OrdinalIgnoreCase) < 0) { all = false; break; }
+                if (all) rows.Add(r);
+            }
+            if (rows.Count == 0) rows.Add(new Row { Kind = RowKind.Note, Text = "Nothing matches “" + f + "”." });
+            vm.Rows = rows;
+        }
+
+        public void SetFilter(string f)
+        {
+            if (Current == null || !Current.Searchable) return;
+            Current.Filter = f ?? "";
+            ApplyFilter(Current);
+            Current.Selected = 0;
+            Current.Scroll = 0;
+            scrollTarget = 0;
+            if (Current.Rows.Count > 0 && !Selectable(Current.Rows[0])) MoveSelection(1);
+            Invalidate();
+        }
+
+        protected override void OnKeyPress(KeyPressEventArgs e)
+        {
+            base.OnKeyPress(e);
+            if (Busy || Current == null || !Current.Searchable || char.IsControl(e.KeyChar)) return;
+            if (e.KeyChar == ' ' && (Current.Filter ?? "").Length == 0) return;
+            SetFilter((Current.Filter ?? "") + e.KeyChar);
+            e.Handled = true;
         }
 
         static bool Selectable(Row r) { return r.Kind == RowKind.Item || r.Kind == RowKind.Drive; }
@@ -314,11 +371,23 @@ namespace SpaceSweep
                 case RowKind.Header: return S(40);
                 case RowKind.Note: return S(34);
                 case RowKind.Drive: return S(136);
+                case RowKind.Para: return ParaHeight(r);
                 default: return string.IsNullOrEmpty(r.SubText) ? S(54) : S(62);
             }
         }
 
         int Gap { get { return S(8); } }
+
+        int ParaHeight(Row r)
+        {
+            int w = Math.Max(S(200), ContentRight - ContentX - S(40));
+            if (r.CachedW == w) return r.CachedH;
+            if (measureG == null) return S(40);
+            var sz = measureG.MeasureString(r.Text ?? "", fPara, w);
+            r.CachedW = w;
+            r.CachedH = (int)Math.Ceiling(sz.Height) + S(14);
+            return r.CachedH;
+        }
 
         Rectangle ListRect
         {
@@ -369,6 +438,11 @@ namespace SpaceSweep
             }
             if (toast != null && DateTime.Now > toastUntil) { toast = null; dirty = true; }
             if (Busy) dirty = true;
+            if (Current != null && Current.Searchable)
+            {
+                int blink = (int)(DateTime.Now.TimeOfDay.TotalMilliseconds / 530) % 2;
+                if (blink != lastBlink) { lastBlink = blink; dirty = true; }
+            }
             if (dirty) Invalidate();
         }
 
@@ -389,6 +463,13 @@ namespace SpaceSweep
         {
             base.OnKeyDown(e);
             if (Current == null || Busy) return;
+            if (Current.Searchable && !string.IsNullOrEmpty(Current.Filter) && (e.KeyCode == Keys.Back || e.KeyCode == Keys.Escape))
+            {
+                SetFilter(e.KeyCode == Keys.Escape ? "" : Current.Filter.Substring(0, Current.Filter.Length - 1));
+                e.Handled = true;
+                return;
+            }
+            if (Current.Searchable && (e.KeyCode == Keys.Left || e.KeyCode == Keys.Right)) { e.Handled = true; return; }
             switch (e.KeyCode)
             {
                 case Keys.Down: MoveSelection(1); break;
@@ -779,7 +860,14 @@ namespace SpaceSweep
                 x += S(50);
             }
             string title = Current != null ? Current.Title : "";
-            DrawTextEnd(g, title, fTitle, Theme.Text, new RectangleF(x - S(2), S(24), right - x, S(44)));
+            int titleRight = right;
+            if (Current != null && Current.Searchable && !Busy)
+            {
+                var sr = new Rectangle(right - S(320), S(28), S(320), S(38));
+                titleRight = sr.X - S(16);
+                DrawSearchBox(g, sr);
+            }
+            DrawTextEnd(g, title, fTitle, Theme.Text, new RectangleF(x - S(2), S(24), titleRight - x, S(44)));
 
             int sy = S(70);
             if (Current != null && Current.Crumbs != null && Current.Crumbs.Count > 0 && !Busy)
@@ -834,6 +922,38 @@ namespace SpaceSweep
                 }
                 DrawTextEnd(g, BannerText, fSmall, Theme.Text, new RectangleF(r.X + S(18), r.Y, bx - r.X - S(26), r.Height));
             }
+        }
+
+        void DrawSearchBox(Graphics g, Rectangle r)
+        {
+            string f = Current.Filter ?? "";
+            FillRound(g, r, S(10), Theme.Card);
+            StrokeRound(g, r, S(10), f.Length > 0 ? Theme.Accent : Theme.Line, Math.Max(1f, S(1.2f)));
+            int x = r.X + S(12);
+            if (glyphFamily != null)
+            {
+                DrawTextRect(g, "\uE721", fGlyph, f.Length > 0 ? Theme.Accent : Theme.Dim, new RectangleF(x - S(2), r.Y, S(22), r.Height), StringAlignment.Center, StringAlignment.Center);
+                x += S(26);
+            }
+            int textRight = r.Right - S(40);
+            if (f.Length == 0)
+                DrawTextEnd(g, Current.SearchHint, fSmall, Theme.Faint, new RectangleF(x, r.Y, textRight - x, r.Height));
+            else
+            {
+                DrawTextEnd(g, f, fSmall, Theme.Text, new RectangleF(x, r.Y, textRight - x, r.Height));
+                var cr = new Rectangle(r.Right - S(34), r.Y + S(5), S(28), S(28));
+                bool hov = hoverHit != null && hoverHit.R == cr;
+                if (hov) FillRound(g, cr, S(7), Color.FromArgb(40, 255, 255, 255));
+                DrawTextRect(g, glyphFamily != null ? "\uE711" : "x", glyphFamily != null ? fGlyphSmall : fSmall, Theme.Dim, cr, StringAlignment.Center, StringAlignment.Center);
+                hits.Add(new Hit { R = cr, Act = () => SetFilter(""), Tip = "Clear search (Esc)" });
+            }
+            if (lastBlink == 0 && Focused)
+            {
+                float cw = f.Length == 0 ? 0 : Math.Min(textRight - x, g.MeasureString(f, fSmall).Width - S(3));
+                using (var p = new Pen(Theme.Accent, Math.Max(1f, S(1.5f))))
+                    g.DrawLine(p, x + cw + S(2), r.Y + S(10), x + cw + S(2), r.Bottom - S(10));
+            }
+            hits.Add(new Hit { R = r, Tip = "Just start typing to search" });
         }
 
         void DrawCapsuleBar(Graphics g, Rectangle r, List<Segment> segs, long total, bool tips)
@@ -980,6 +1100,12 @@ namespace SpaceSweep
                     var sw = g.MeasureString(row.SizeText, fHeader).Width;
                     DrawText(g, row.SizeText, fHeader, Theme.Faint, r.Right - sw - S(2), ty);
                 }
+                return;
+            }
+            if (row.Kind == RowKind.Para)
+            {
+                using (var b = new SolidBrush(row.Marker.IsEmpty ? Theme.Dim : row.Marker))
+                    g.DrawString(row.Text ?? "", fPara, b, new RectangleF(r.X + S(4), r.Y + S(6), Math.Max(S(200), ContentRight - ContentX - S(40)), r.Height));
                 return;
             }
             if (row.Kind == RowKind.Note)

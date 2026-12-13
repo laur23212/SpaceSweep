@@ -27,8 +27,10 @@ namespace SpaceSweep
 
         public long InstallBytes;
         public bool SizeMeasured;
-        public List<string> DataFolders = new List<string>();
+        public List<string> DataFolders = new List<string>();   // data that is clearly this program's
         public long DataBytes;
+        public List<string> SharedFolders = new List<string>(); // company folders several programs share
+        public long SharedBytes;
 
         public string NameKey = "";
         public HashSet<string> PublisherKeys = new HashSet<string>();
@@ -286,23 +288,29 @@ namespace SpaceSweep
         /// <param name="strict">For Program Files style folders: only whole-name or company-name matches.</param>
         public static bool StrongMatch(string folderName, InstalledProgram p, bool strict)
         {
+            return MatchScore(folderName, p, strict) > 0;
+        }
+
+        /// <summary>3 = the folder is named after the program, 1 = only after its company, 0 = no match.</summary>
+        public static int MatchScore(string folderName, InstalledProgram p, bool strict)
+        {
             string fk = Norm(folderName);
-            if (fk.Length < 3) return false;
+            if (fk.Length < 3) return 0;
             if (p.NameKey.Length >= 4)
             {
-                if (fk == p.NameKey) return true;
-                if (fk.Length >= 5 && fk.StartsWith(p.NameKey)) return true;
-                if (!strict && fk.Length >= 5 && p.NameKey.StartsWith(fk)) return true;
+                if (fk == p.NameKey) return 3;
+                if (fk.Length >= 5 && fk.StartsWith(p.NameKey)) return 3;
+                if (!strict && fk.Length >= 5 && p.NameKey.StartsWith(fk) && !p.PublisherKeys.Contains(fk)) return 3;
             }
-            foreach (var pk in p.PublisherKeys) if (fk == pk) return true;
-            if (strict) return false;
-            var ft = Words(folderName);
-            foreach (var t in p.DistinctTokens)
+            if (!strict)
             {
-                if (fk == t) return true;
-                if (ft.Contains(t)) return true;
+                var ft = Words(folderName);
+                foreach (var t in p.DistinctTokens)
+                    if ((fk == t || ft.Contains(t)) && !p.PublisherKeys.Contains(t)) return 3;
             }
-            return false;
+            foreach (var pk in p.PublisherKeys) if (fk == pk) return 1;
+            if (!strict && p.NameKey.Length >= 4 && fk.Length >= 5 && p.NameKey.StartsWith(fk)) return 1;
+            return 0;
         }
 
         /// <summary>Splits an uninstall command line into program and arguments.</summary>

@@ -10,12 +10,20 @@ A Windows storage cleaner with a clear storage overview for every drive. It show
 - **Possible leftovers**: big folders in AppData, ProgramData, Documents and Program Files that no installed program seems to own.
 - **Drill down**: double-click (or press Enter) on any folder to see its subfolders by size, as deep as you like. Every folder has an **open in File Explorer** button and a **Delete** button (goes to the Recycle Bin; hold Shift to delete permanently).
 - **Largest files**, **Temp folder**, **Downloads**, **Recycle Bin** (with Empty button).
+- **Folders in use**: if Windows says a folder is "open in another program", SpaceSweep shows which programs are using it and lets you end them, then deletes it.
+- **Running programs**: every running program by memory. Start typing to search, end it with one click.
+- **Force remove**: for programs whose own uninstaller is broken. Removes their folders, services, shortcuts, startup entries and Windows entry.
+- **Install and updates (optional)**: install SpaceSweep on your PC from Settings, then let it check GitHub for new versions and update itself. Downloads are verified with SHA-256, and a failed update rolls back.
 
 Keyboard: ↑/↓ move, Enter open, Esc / Backspace back, Del delete. The mouse "back" button works too.
 
 ## Running it
 
-Download `SpaceSweep.exe` from the [latest release](../../releases/latest) and double-click it. Windows SmartScreen may warn because the file isn't signed: click **More info → Run anyway**.
+Download `SpaceSweep.exe` from the [latest release](../../releases/latest) and double-click it. Windows SmartScreen may warn because the file isn't signed: click **More info → Run anyway**. Click **Install** in the banner (or in Settings) to install it for your user, with a Start menu shortcut and automatic updates.
+
+## Releasing a new version
+
+Bump the version in `src/Version.cs`, add a section to `CHANGELOG.md`, and push. The GitHub build compiles it, tests it on Windows and publishes release `vX.Y.Z` with `SpaceSweep.exe` and `SHA256SUMS`. Installed copies pick it up.
 
 Click **Run as admin** (top right) to also measure protected folders.
 

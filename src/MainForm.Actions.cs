@@ -85,21 +85,42 @@ namespace SpaceSweep
                          path + "\n\n" + Fmt.Size(n.Size) + "  ·  " + Fmt.Count(n.TotalFiles) + " files" +
                          (permanent ? "" : "\n\nThe space is freed when you empty the Recycle Bin. (Hold Shift while clicking Delete to delete permanently.)");
             if (MessageBox.Show(this, msg, "SpaceSweep", MessageBoxButtons.YesNo, permanent ? MessageBoxIcon.Warning : MessageBoxIcon.Question) != DialogResult.Yes) return;
-            long before = n.Size;
+            Action go = () => DoDeleteFolder(path, permanent);
+            if (NothingLocks(path, "folder", go)) go();
+        }
+
+        /// <summary>True when no program is using path. Otherwise shows who is, with End task buttons;
+        /// proceed runs once they are ended.</summary>
+        bool NothingLocks(string path, string what, Action proceed)
+        {
+            List<LockInfo> lockers;
+            Cursor = Cursors.WaitCursor;
+            try { lockers = Locks.Find(path); }
+            catch (Exception ex) { Log("lock check failed: " + ex.Message); lockers = new List<LockInfo>(); }
+            finally { Cursor = Cursors.Default; }
+            if (lockers.Count == 0) return true;
+            NavigateTo(() => BuildLockers(path, what, proceed));
+            return false;
+        }
+
+        void DoDeleteFolder(string path, bool permanent)
+        {
+            var n = Analysis.FindAnywhere(scans.Values, path);
+            long before = n != null ? n.Size : 0;
             try
             {
                 FileSystem.DeleteDirectory(path, UIOption.AllDialogs,
                     permanent ? RecycleOption.DeletePermanently : RecycleOption.SendToRecycleBin, UICancelOption.DoNothing);
             }
-            catch (Exception ex)
-            {
-                ShowError("Couldn't delete everything in\n" + path + "\n\n" + ex.Message + "\n\nIf a program is using these files, close it and try again.");
-            }
+            catch (Exception ex) { Log("delete failed: " + ex.Message); }
             Cursor = Cursors.WaitCursor;
             try
             {
-                if (!Directory.Exists(path)) Tree.Remove(n);
-                else if (n.Parent != null) Tree.Replace(n, new Scanner().Scan(path));
+                if (n != null)
+                {
+                    if (!Directory.Exists(path)) Tree.Remove(n);
+                    else if (n.Parent != null) Tree.Replace(n, new Scanner().Scan(path));
+                }
                 var remaining = Directory.Exists(path) ? Analysis.FindAnywhere(scans.Values, path) : null;
                 long freed = before - (remaining != null ? remaining.Size : 0);
                 AfterChange(!permanent);
@@ -107,6 +128,12 @@ namespace SpaceSweep
                     screen.Toast(permanent ? "Deleted " + Fmt.Size(freed) : "Moved " + Fmt.Size(freed) + " to the Recycle Bin — empty it to free the space");
             }
             finally { Cursor = Cursors.Default; }
+            if (Directory.Exists(path))
+            {
+                Action retry = () => DoDeleteFolder(path, permanent);
+                if (NothingLocks(path, "folder", retry))
+                    ShowError("Couldn't delete everything in\n" + path + "\n\nNo running program seems to be using it. If it is open in a File Explorer window, close that window and try again.");
+            }
         }
 
         void DeleteFile(FileEntry f)
@@ -121,21 +148,32 @@ namespace SpaceSweep
             bool permanent = (Control.ModifierKeys & Keys.Shift) == Keys.Shift;
             string msg = (permanent ? "Permanently delete this file? This can't be undone.\n\n" : "Move this file to the Recycle Bin?\n\n") + path + "\n\n" + Fmt.Size(f.Size);
             if (MessageBox.Show(this, msg, "SpaceSweep", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            Action go = () => DoDeleteFile(f, permanent);
+            if (NothingLocks(path, "file", go)) go();
+        }
+
+        void DoDeleteFile(FileEntry f, bool permanent)
+        {
+            string path = f.FullPath;
             try
             {
                 FileSystem.DeleteFile(path, UIOption.AllDialogs,
                     permanent ? RecycleOption.DeletePermanently : RecycleOption.SendToRecycleBin, UICancelOption.DoNothing);
             }
-            catch (Exception ex) { ShowError("Couldn't delete the file:\n\n" + ex.Message); }
+            catch (Exception ex) { Log("delete failed: " + ex.Message); }
             if (!File.Exists(path))
             {
                 Tree.RemoveFile(f);
                 AfterChange(!permanent);
                 screen.Toast(permanent ? "Deleted " + Fmt.Size(f.Size) : "Moved " + Fmt.Size(f.Size) + " to the Recycle Bin — empty it to free the space");
             }
+            else
+            {
+                Action retry = () => DoDeleteFile(f, permanent);
+                if (NothingLocks(path, "file", retry)) ShowError("Couldn't delete the file:\n\n" + path);
+            }
         }
 
-        /// <summary>After deleting: refresh free space, the Recycle Bin size and every open view.</summary>
         void AfterChange(bool recycleChanged)
         {
             foreach (var s in scans.Values)
@@ -183,6 +221,10 @@ namespace SpaceSweep
         }
 
         // ------------------------------------------------------------------ uninstall
+        Process uninstallProc;
+        DateTime? uninstallExited;
+        bool uninstallStuck, stuckDismissed;
+
         void Uninstall(InstalledProgram p)
         {
             if (watching != null)
@@ -192,8 +234,8 @@ namespace SpaceSweep
             }
             if (!p.CanUninstall)
             {
-                if (MessageBox.Show(this, p.Name + " didn't register an uninstaller.\n\nOpen Windows Settings > Apps instead?", "SpaceSweep", MessageBoxButtons.YesNo) == DialogResult.Yes)
-                    Launch("ms-settings:appsfeatures", "");
+                if (MessageBox.Show(this, p.Name + " didn't register an uninstaller.\n\nForce remove it instead? You'll see exactly what would be removed first.", "SpaceSweep", MessageBoxButtons.YesNo) == DialogResult.Yes)
+                    ShowForceRemove(p);
                 return;
             }
             string data = p.DataBytes > 0 ? "\n\nSpaceSweep also found " + Fmt.Size(p.DataBytes) + " of data it keeps outside its folder. Uninstallers usually leave that behind — you'll get a list afterwards." : "";
@@ -201,14 +243,20 @@ namespace SpaceSweep
                 "SpaceSweep", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             Process proc;
             try { proc = ProgramCatalog.StartUninstall(p); }
-            catch (Exception ex) { ShowError("Couldn't start the uninstaller:\n\n" + ex.Message); return; }
+            catch (Exception ex)
+            {
+                if (MessageBox.Show(this, "The uninstaller of " + p.Name + " couldn't start:\n\n" + ex.Message + "\n\nForce remove it instead? You'll see exactly what would be removed first.",
+                    "SpaceSweep", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes) ShowForceRemove(p);
+                return;
+            }
             if (proc == null) return;
             watching = p;
             watchStart = DateTime.Now;
-            screen.BannerText = "Waiting for the uninstaller of " + p.Name + " to finish…";
-            screen.BannerButtons.Clear();
-            screen.BannerButtons.Add(new RowButton { Text = "Stop waiting", Click = StopWatching });
-            screen.Invalidate();
+            uninstallProc = proc;
+            uninstallExited = null;
+            uninstallStuck = false;
+            stuckDismissed = false;
+            RefreshBanner();
             watchTimer.Start();
         }
 
@@ -216,22 +264,48 @@ namespace SpaceSweep
         {
             watchTimer.Stop();
             watching = null;
-            screen.BannerText = null;
-            screen.BannerButtons.Clear();
-            screen.Invalidate();
+            uninstallProc = null;
+            uninstallStuck = false;
+            RefreshBanner();
+        }
+
+        static bool UninstallerHelperRunning()
+        {
+            foreach (var p in Process.GetProcesses())
+            {
+                try
+                {
+                    string n = p.ProcessName.ToLowerInvariant();
+                    if (n.StartsWith("_iu") || n.StartsWith("au_") || n.StartsWith("unins") || n.StartsWith("uninst") || n.Contains("uninstall")) return true;
+                }
+                catch { }
+                finally { p.Dispose(); }
+            }
+            return false;
         }
 
         void CheckUninstall()
         {
             var p = watching;
             if (p == null) { watchTimer.Stop(); return; }
-            if (ProgramCatalog.StillInstalled(p))
+            if (!ProgramCatalog.StillInstalled(p))
             {
-                if ((DateTime.Now - watchStart).TotalMinutes > 60) StopWatching();
+                StopWatching();
+                OnUninstalled(p);
                 return;
             }
-            StopWatching();
-            OnUninstalled(p);
+            try
+            {
+                if (uninstallProc != null && uninstallExited == null && uninstallProc.HasExited) uninstallExited = DateTime.Now;
+            }
+            catch { uninstallExited = uninstallExited ?? DateTime.Now; }
+            // The uninstaller closed but the program is still there: it probably failed (e.g. a missing DLL).
+            if (!uninstallStuck && !stuckDismissed && uninstallExited != null && (DateTime.Now - uninstallExited.Value).TotalSeconds > 15 && !UninstallerHelperRunning())
+            {
+                uninstallStuck = true;
+                RefreshBanner();
+            }
+            if ((DateTime.Now - watchStart).TotalMinutes > 60) StopWatching();
         }
 
         void OnUninstalled(InstalledProgram p)
@@ -244,6 +318,7 @@ namespace SpaceSweep
             screen.BusyTitle = "Checking what " + p.Name + " left behind…";
             screen.BusyLine1 = "";
             screen.BusyLine2 = "";
+            screen.BusyDetails = new List<string>();
             screen.BusyProgress = 0;
             var nodes = paths.Select(x => Analysis.FindAnywhere(scans.Values, x)).ToList();
             Task.Factory.StartNew(() =>

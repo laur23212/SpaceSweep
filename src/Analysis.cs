@@ -124,7 +124,10 @@ namespace SpaceSweep
                 else { p.InstallBytes = p.EstimatedBytes; p.SizeMeasured = false; }
                 p.DataFolders.Clear();
                 p.DataBytes = 0;
+                p.SharedFolders.Clear();
+                p.SharedBytes = 0;
             }
+            // Program Files style roots first, so install folders that Windows didn't record are known.
             roots.Sort((x, y) => y.ProgramFiles.CompareTo(x.ProgramFiles));
             foreach (var r in roots)
             {
@@ -136,20 +139,32 @@ namespace SpaceSweep
                     if (NotLeftovers.Contains(norm)) continue;
                     if (norm.StartsWith("microsoft") || norm.StartsWith("windows")) continue;
                     string cp = c.FullPath;
+                    // Score every program; the folder goes to the best-matching ones only.
+                    int best = 0;
+                    var winners = new List<InstalledProgram>();
                     foreach (var p in programs)
                     {
-                        if (Overlaps(cp, p.InstallLocation)) continue;
-                        if (!ProgramCatalog.StrongMatch(c.Name, p, r.ProgramFiles)) continue;
-                        if (r.ProgramFiles && !p.SizeMeasured)
-                        {
-                            // Windows didn't say where it's installed, but this is clearly its folder.
-                            p.InstallLocation = cp;
-                            p.InstallBytes = c.Size;
-                            p.SizeMeasured = true;
-                            continue;
-                        }
-                        p.DataFolders.Add(cp);
-                        p.DataBytes += c.Size;
+                        if (Overlaps(cp, p.InstallLocation)) { best = -1; break; }
+                        int sc = ProgramCatalog.MatchScore(c.Name, p, r.ProgramFiles);
+                        if (sc <= 0) continue;
+                        if (sc > best) { best = sc; winners.Clear(); }
+                        if (sc == best) winners.Add(p);
+                    }
+                    if (best <= 0 || winners.Count == 0) continue;
+                    if (r.ProgramFiles && winners.Count == 1 && !winners[0].SizeMeasured)
+                    {
+                        // Windows didn't say where it's installed, but this is clearly its folder.
+                        var w = winners[0];
+                        w.InstallLocation = cp;
+                        w.InstallBytes = c.Size;
+                        w.SizeMeasured = true;
+                        continue;
+                    }
+                    bool shared = best < 3 && winners.Count > 1;
+                    foreach (var p in winners)
+                    {
+                        if (shared) { p.SharedFolders.Add(cp); p.SharedBytes += c.Size; }
+                        else { p.DataFolders.Add(cp); p.DataBytes += c.Size; }
                     }
                 }
             }
@@ -157,13 +172,13 @@ namespace SpaceSweep
             var installs = programs.Where(x => x.SizeMeasured && x.InstallLocation.Length > 0).Select(x => x.InstallLocation).ToList();
             foreach (var p in programs)
             {
-                if (p.DataFolders.RemoveAll(f => installs.Any(i => Overlaps(f, i))) == 0) continue;
+                int removed = p.DataFolders.RemoveAll(f => installs.Any(i => Overlaps(f, i)));
+                removed += p.SharedFolders.RemoveAll(f => installs.Any(i => Overlaps(f, i)));
+                if (removed == 0) continue;
                 p.DataBytes = 0;
-                foreach (var f in p.DataFolders)
-                {
-                    var n = FindAnywhere(scans, f);
-                    if (n != null) p.DataBytes += n.Size;
-                }
+                foreach (var f in p.DataFolders) { var n = FindAnywhere(scans, f); if (n != null) p.DataBytes += n.Size; }
+                p.SharedBytes = 0;
+                foreach (var f in p.SharedFolders) { var n = FindAnywhere(scans, f); if (n != null) p.SharedBytes += n.Size; }
             }
         }
 

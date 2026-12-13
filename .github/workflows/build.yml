@@ -11,9 +11,18 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
+
+      - name: Read the version
+        id: ver
+        shell: pwsh
+        run: |
+          $m = Select-String -Path src\Version.cs -Pattern 'public const string Version = "([^"]+)"'
+          $v = $m.Matches[0].Groups[1].Value
+          "version=$v" >> $env:GITHUB_OUTPUT
+          "Version $v"
 
       - name: Build with the compiler that ships with Windows
         id: build
@@ -25,38 +34,54 @@ jobs:
           type build-log.txt
           exit /b %RC%
 
-      - name: Create fake app data and leftovers to test against
+      - name: Create fake app data, leftovers, locked files and a broken program to test against
         if: steps.build.outcome == 'success'
         shell: pwsh
         run: |
           $docs = [Environment]::GetFolderPath('MyDocuments')
           $roam = [Environment]::GetFolderPath('ApplicationData')
           function Make($dir, $name, $mb) { New-Item -ItemType Directory -Force -Path $dir | Out-Null; fsutil file createnew (Join-Path $dir $name) ($mb * 1MB) | Out-Null }
+          function Reg($id, $name, $ver, $inst, $unins) {
+            $k = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$id"
+            New-Item -Path $k -Force | Out-Null
+            Set-ItemProperty $k DisplayName $name
+            Set-ItemProperty $k Publisher 'Wondershare Software'
+            Set-ItemProperty $k DisplayVersion $ver
+            Set-ItemProperty $k InstallLocation $inst
+            Set-ItemProperty $k UninstallString $unins
+          }
           # A "removed" video editor that left its stock footage in Documents
           1..5 | % { Make "$docs\Lumina Video Assets\Stock Footage" "Clip_00$_.mp4" 300 }
           1..3 | % { Make "$docs\Lumina Video Assets\Music Packs\Pack $_" "track.wav" 120 }
           1..40 | % { Make "$docs\Lumina Video Assets\Thumbnails" "thumb$_.jpg" 1 }
           Make "$roam\OldGameLauncher\cache" "blob.bin" 80
+          # Two programs from the same company: their own data + one shared company folder
+          $fil = "$env:LOCALAPPDATA\Programs\Wondershare Filmora"
+          Make $fil "Filmora.exe" 60
+          1..4 | % { Make "$docs\Wondershare Filmora\Downloads\Stock$_" "footage.mov" 250 }
+          Reg 'FilmoraTest' 'Wondershare Filmora(Build 13.0.25)' '13.0.25' $fil "`"$fil\unins000.exe`""
+          $rep = "$env:LOCALAPPDATA\Programs\Wondershare Repairit"
+          Make $rep "Repairit.exe" 40
+          Make "$roam\Wondershare Repairit\cache" "cache.bin" 90
+          Reg 'RepairitTest' 'Wondershare Repairit(Build 4.0.5.4)' '4.0.5.4' $rep "`"$rep\unins000.exe`""
+          Make "$roam\Wondershare\Common" "shared.bin" 150
+          # Shortcut and startup entry for the broken program (Force remove should find both)
+          $sh = New-Object -ComObject WScript.Shell
+          $l = $sh.CreateShortcut("$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Repairit.lnk"); $l.TargetPath = "$rep\Repairit.exe"; $l.Save()
+          Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' 'RepairitTray' "`"$rep\Repairit.exe`" /tray"
           # Data on the second drive
           if (Test-Path 'D:\') {
             1..3 | % { Make "D:\Games\Old Racing Game\data" "pack$_.pak" 200 }
             Make "D:\Program Files\RemovedTool" "core.dll" 120
-            Get-PSDrive -PSProvider FileSystem | Format-Table -AutoSize | Out-String | Write-Host
           }
-          # An installed program (registered for this user) that keeps data in Documents
-          $inst = "$env:LOCALAPPDATA\Programs\Wondershare Filmora"
-          Make $inst "Filmora.exe" 60
-          1..4 | % { Make "$docs\Wondershare Filmora\Downloads\Stock$_" "footage.mov" 250 }
-          $k = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\FilmoraTest'
-          New-Item -Path $k -Force | Out-Null
-          Set-ItemProperty $k DisplayName 'Wondershare Filmora(Build 13.0.25)'
-          Set-ItemProperty $k Publisher 'Wondershare Software'
-          Set-ItemProperty $k DisplayVersion '13.0.25'
-          Set-ItemProperty $k InstallLocation $inst
-          Set-ItemProperty $k UninstallString "`"$inst\unins000.exe`""
-          New-ItemProperty $k EstimatedSize -Value 1048576 -PropertyType DWord -Force | Out-Null
+          # Programs that keep the Lumina folder busy: one holds a file open, one runs from inside it
+          $clip = "$docs\Lumina Video Assets\Stock Footage\Clip_001.mp4"
+          Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', "`$f=[IO.File]::Open('$clip','Open','Read','None'); Start-Sleep 3000"
+          New-Item -ItemType Directory -Force "$docs\Lumina Video Assets\bin" | Out-Null
+          Copy-Item "$env:WINDIR\System32\PING.EXE" "$docs\Lumina Video Assets\bin\LuminaHelper.exe"
+          Start-Process "$docs\Lumina Video Assets\bin\LuminaHelper.exe" -ArgumentList '-n', '3000', '127.0.0.1' -WindowStyle Hidden
 
-      - name: Self-test (scan C:, take screenshots)
+      - name: Self-test (scan, tools, screenshots)
         if: steps.build.outcome == 'success'
         id: selftest
         continue-on-error: true
@@ -70,6 +95,39 @@ jobs:
           Get-Content shots\log.txt
           if (-not (Select-String -Path shots\log.txt -Pattern 'SELFTEST OK' -Quiet)) { exit 1 }
 
+      - name: Test install, update and uninstall
+        if: steps.build.outcome == 'success'
+        id: lifecycle
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $out = @()
+          $exe = "$PWD\SpaceSweep.exe"
+          $inst = "$env:LOCALAPPDATA\Programs\SpaceSweep\SpaceSweep.exe"
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SpaceSweep'
+          $result = "$env:LOCALAPPDATA\SpaceSweep\update-result.txt"
+          $p = Start-Process $exe -ArgumentList '--install', '--silent' -PassThru -Wait
+          $out += "install exit=$($p.ExitCode) exe=$(Test-Path $inst) startmenu=$(Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\SpaceSweep.lnk")"
+          $r = Get-ItemProperty $key
+          $out += "registry: $($r.DisplayName) $($r.DisplayVersion) | $($r.UninstallString)"
+          # Update without restart: a dummy process stands in for the running app
+          $dummy = Start-Process ping -ArgumentList '-n', '4', '127.0.0.1' -PassThru -WindowStyle Hidden
+          Copy-Item $exe "$env:TEMP\SpaceSweep-new.exe"
+          $h = Start-Process "$env:TEMP\SpaceSweep-new.exe" -ArgumentList '--apply-update', '--pid', $dummy.Id, '--target', $inst -PassThru -Wait
+          $out += "apply-update exit=$($h.ExitCode) result=$(Get-Content $result -ErrorAction SilentlyContinue) previous=$(Test-Path "$env:LOCALAPPDATA\Programs\SpaceSweep\SpaceSweep.previous.exe")"
+          Remove-Item $result -ErrorAction SilentlyContinue
+          # Update with restart: the helper starts the new copy and waits for it to report in
+          $dummy = Start-Process ping -ArgumentList '-n', '3', '127.0.0.1' -PassThru -WindowStyle Hidden
+          $h = Start-Process "$env:TEMP\SpaceSweep-new.exe" -ArgumentList '--apply-update', '--pid', $dummy.Id, '--target', $inst, '--relaunch' -PassThru -Wait
+          $out += "apply-update+relaunch exit=$($h.ExitCode) result=$(Get-Content $result -ErrorAction SilentlyContinue) running=$((Get-Process SpaceSweep -ErrorAction SilentlyContinue | Measure-Object).Count)"
+          Get-Process SpaceSweep -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep 2
+          $u = Start-Process $inst -ArgumentList '--uninstall', '--silent' -PassThru -Wait
+          Start-Sleep 7
+          $out += "uninstall exit=$($u.ExitCode) folderGone=$(-not (Test-Path "$env:LOCALAPPDATA\Programs\SpaceSweep")) registryGone=$(-not (Test-Path $key)) startmenuGone=$(-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\SpaceSweep.lnk"))"
+          $out | Set-Content shots\lifecycle.txt
+          $out
+
       - name: Publish build output to the ci-output branch
         if: always()
         shell: pwsh
@@ -79,7 +137,7 @@ jobs:
           Copy-Item build-log.txt $out -ErrorAction SilentlyContinue
           Copy-Item SpaceSweep.exe $out -ErrorAction SilentlyContinue
           if (Test-Path shots) { Copy-Item shots $out -Recurse }
-          "build=${{ steps.build.outcome }} selftest=${{ steps.selftest.outcome }} sha=$env:GITHUB_SHA" | Set-Content (Join-Path $out 'status.txt')
+          "build=${{ steps.build.outcome }} selftest=${{ steps.selftest.outcome }} lifecycle=${{ steps.lifecycle.outcome }} version=${{ steps.ver.outputs.version }} sha=$env:GITHUB_SHA" | Set-Content (Join-Path $out 'status.txt')
           Set-Location $out
           git init -q
           git config user.name "github-actions"
@@ -89,17 +147,35 @@ jobs:
           git commit -q -m "Build output for $env:GITHUB_SHA"
           git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" ci-output
 
-      - name: Publish the .exe as a GitHub release
-        if: steps.build.outcome == 'success' && steps.selftest.outcome == 'success'
+      - name: Publish the release v${{ steps.ver.outputs.version }}
+        if: steps.build.outcome == 'success' && steps.selftest.outcome == 'success' && steps.lifecycle.outcome == 'success'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $v = '${{ steps.ver.outputs.version }}'
+          $tag = "v$v"
           Compress-Archive -Path SpaceSweep.exe, README.md -DestinationPath SpaceSweep.zip -Force
+          $hash = (Get-FileHash SpaceSweep.exe -Algorithm SHA256).Hash.ToLower()
+          [IO.File]::WriteAllText("$PWD\SHA256SUMS", "$hash  SpaceSweep.exe`n")
+          # Release notes: this version's section of CHANGELOG.md
+          $lines = Get-Content CHANGELOG.md
+          $start = [Array]::FindIndex($lines, [Predicate[string]]{ param($l) $l -match "^## $([regex]::Escape($v))\s*$" })
+          $notes = @()
+          if ($start -ge 0) { for ($i = $start + 1; $i -lt $lines.Count -and $lines[$i] -notmatch '^## '; $i++) { $notes += $lines[$i] } }
+          ($notes -join "`n").Trim() + "`n`nDownload **SpaceSweep.exe** and double-click it. Installed copies update themselves." | Set-Content notes.md
+          # The old single "latest" release is replaced by versioned releases.
           gh release delete latest --yes --cleanup-tag 2>$null
-          gh release create latest SpaceSweep.zip SpaceSweep.exe --target $env:GITHUB_SHA --title "SpaceSweep (latest build)" --notes "Download SpaceSweep.exe and double-click it. Built automatically from $env:GITHUB_SHA."
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag SpaceSweep.exe SpaceSweep.zip SHA256SUMS --clobber
+            gh release edit $tag --notes-file notes.md --latest
+          } else {
+            gh release create $tag SpaceSweep.exe SpaceSweep.zip SHA256SUMS --target $env:GITHUB_SHA --title "SpaceSweep $v" --notes-file notes.md --latest
+          }
+          exit 0
 
-      - name: Fail if the build or self-test failed
-        if: steps.build.outcome != 'success' || steps.selftest.outcome != 'success'
+      - name: Fail if anything failed
+        if: steps.build.outcome != 'success' || steps.selftest.outcome != 'success' || steps.lifecycle.outcome != 'success'
         shell: pwsh
         run: exit 1
