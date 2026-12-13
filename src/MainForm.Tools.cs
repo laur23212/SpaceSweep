@@ -11,7 +11,7 @@ namespace SpaceSweep
 {
     public sealed partial class MainForm
     {
-        const string GTask = "", GCheck = "", GInfo = "", GGear = "", GStop = "";
+        const string GTask = "\uE7C4", GCheck = "\uE73E", GInfo = "\uE946", GGear = "\uE713", GStop = "\uE711";
 
         // ================================================================== programs that lock a folder
         ViewModel BuildLockers(string path, string what, Action proceed)
