@@ -260,9 +260,9 @@ namespace SpaceSweep
                 SubText = cacheCount == 0 && dl == 0 ? "No cache folders found in its data"
                         : Fmt.Size(cacheBytes) + " in " + cacheCount + " cache folders" + (dl > 0 ? " (+ " + Fmt.Size(dl) + " downloaded content, optional)" : "") + "  ·  settings and sign-ins stay",
                 SizeText = cacheBytes > 0 ? Fmt.Size(cacheBytes) : null,
-                IconGlyph = GBroom, Marker = Palette[3],
+                IconGlyph = GDelete, Marker = Palette[3],
                 Open = () => ShowClean(p, false),
-                Buttons = { new RowButton { Glyph = GBroom, Text = "Clear cache", Primary = true, Disabled = cacheCount == 0 && dl == 0, Click = () => ShowClean(p, false) } }
+                Buttons = { new RowButton { Glyph = GDelete, Text = "Clear cache", Primary = true, Disabled = cacheCount == 0 && dl == 0, Click = () => ShowClean(p, false) } }
             });
             var reset = AppClean.ResetPlan(p, FindNode);
             long resetBytes = reset.Sum(i => i.Size);
@@ -313,9 +313,9 @@ namespace SpaceSweep
             {
                 Text = reset ? "Reset now" : "Clear now",
                 SubText = plan.Count(i => i.Selected) + " items  ·  " + Fmt.Size(sel),
-                IconGlyph = reset ? GRefresh : GBroom, Marker = reset ? Theme.Warn : Palette[3],
+                IconGlyph = reset ? GRefresh : GDelete, Marker = reset ? Theme.Warn : Palette[3],
                 Open = () => RunClean(p, plan, reset),
-                Buttons = { new RowButton { Glyph = reset ? GRefresh : GBroom, Text = reset ? "Reset now" : "Clear now", Primary = true, Danger = reset, Click = () => RunClean(p, plan, reset) } }
+                Buttons = { new RowButton { Glyph = reset ? GRefresh : GDelete, Text = reset ? "Reset now" : "Clear now", Primary = true, Danger = reset, Click = () => RunClean(p, plan, reset) } }
             });
             foreach (var group in plan.GroupBy(i => i.Kind))
             {
