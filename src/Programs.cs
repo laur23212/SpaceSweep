@@ -291,6 +291,29 @@ namespace SpaceSweep
             return MatchScore(folderName, p, strict) > 0;
         }
 
+        /// <summary>3 when the folder is named after the program itself (not just its company), else 0.</summary>
+        public static int NameScore(string folderName, InstalledProgram p)
+        {
+            string fk = Norm(folderName);
+            if (fk.Length < 3 || p.PublisherKeys.Contains(fk)) return 0;
+            if (p.NameKey.Length >= 4)
+            {
+                if (fk == p.NameKey) return 3;
+                if (fk.Length >= 5 && fk.StartsWith(p.NameKey)) return 3;
+                // "Quick Share" in "Google Quick Share": the program's name without the company name
+                foreach (var pk in p.PublisherKeys)
+                    if (pk.Length >= 3 && p.NameKey.StartsWith(pk) && p.NameKey.Length - pk.Length >= 4)
+                    {
+                        string rest = p.NameKey.Substring(pk.Length);
+                        if (fk == rest || (fk.Length >= 5 && fk.StartsWith(rest))) return 3;
+                    }
+            }
+            var ft = Words(folderName);
+            foreach (var t in p.DistinctTokens)
+                if ((fk == t || ft.Contains(t)) && !p.PublisherKeys.Contains(t)) return 3;
+            return 0;
+        }
+
         /// <summary>3 = the folder is named after the program, 1 = only after its company, 0 = no match.</summary>
         public static int MatchScore(string folderName, InstalledProgram p, bool strict)
         {

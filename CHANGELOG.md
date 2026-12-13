@@ -8,6 +8,9 @@
 - SpaceSweep notices when an uninstaller closes but the program is still installed, and offers Force remove.
 - Company folders shared by several programs (for example a "Wondershare" folder) are no longer added to every one of them; they're shown separately as shared data.
 - **Install and automatic updates**: install SpaceSweep on this PC (no administrator rights needed). It can check GitHub for new versions and update itself; both are optional in Settings. Downloads are checked against their SHA-256 checksum, and if a new version doesn't start, the previous one is put back.
+- **Clear cache** for any program: removes only the files it rebuilds by itself (Cache, GPUCache, logs, crash dumps…). Settings and sign-ins stay; downloaded content is optional.
+- **Reset to fresh install**: removes a program's settings and data (to the Recycle Bin) so it starts like it was just installed. The program stays.
+- More precise sizes: a folder named after a company (for example "Google") no longer counts as one program's data. SpaceSweep looks inside it for the program's own folder and lists the company folder as "not counted".
 - New app icon.
 
 ## 1.1.0

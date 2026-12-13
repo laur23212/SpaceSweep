@@ -554,7 +554,6 @@ namespace SpaceSweep
             if (pd != null && !pd.Equals(systemDrive, StringComparison.OrdinalIgnoreCase)) sub.Add("on " + Letter(pd));
             if (p.InstallBytes > 0 && p.DataBytes > 0) sub.Add("program " + Fmt.Size(p.InstallBytes) + " + data " + Fmt.Size(p.DataBytes));
             else if (!p.SizeMeasured && p.InstallBytes > 0) sub.Add("size as reported by Windows");
-            if (p.SharedBytes > 0) sub.Add("shares " + Fmt.Size(p.SharedBytes) + " with other " + (p.Publisher.Length > 0 ? p.Publisher : "") + " programs");
             var row = new Row
             {
                 Text = p.Name,
@@ -651,18 +650,19 @@ namespace SpaceSweep
 
             if (p.SharedFolders.Count > 0)
             {
-                vm.Rows.Add(new Row { Kind = RowKind.Header, Text = "Shared with other " + (p.Publisher.Length > 0 ? p.Publisher : "") + " programs (not counted above)", SizeText = Fmt.Size(p.SharedBytes) });
+                vm.Rows.Add(new Row { Kind = RowKind.Header, Text = "Company folders — not counted, other " + (p.Publisher.Length > 0 ? p.Publisher + " " : "") + "programs may use them", SizeText = Fmt.Size(p.SharedBytes) });
                 foreach (var path in p.SharedFolders)
                 {
                     var node = Analysis.FindAnywhere(scans.Values, path);
                     if (node != null) vm.Rows.Add(FolderRow(node, 0, node.FullPath, Grey));
                 }
                 var others = programs.Where(o => o != p && o.SharedFolders.Intersect(p.SharedFolders, StringComparer.OrdinalIgnoreCase).Any()).Select(o => o.Name).ToList();
-                if (others.Count > 0) vm.Rows.Add(new Row { Kind = RowKind.Note, Text = "Also used by: " + string.Join(", ", others) });
+                vm.Rows.Add(new Row { Kind = RowKind.Note, Text = others.Count > 0 ? "Other programs from the same company: " + string.Join(", ", others) : "Named after the company, not this program, so its size isn't added to the program." });
             }
 
             if (installed)
             {
+                AddCleanRows(vm, p);
                 vm.Rows.Add(new Row { Kind = RowKind.Header, Text = "Remove" });
                 vm.Rows.Add(new Row
                 {

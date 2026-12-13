@@ -36,8 +36,10 @@ jobs:
 
       - name: Create fake app data, leftovers, locked files and a broken program to test against
         if: steps.build.outcome == 'success'
+        continue-on-error: true
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Continue'
           $docs = [Environment]::GetFolderPath('MyDocuments')
           $roam = [Environment]::GetFolderPath('ApplicationData')
           function Make($dir, $name, $mb) { New-Item -ItemType Directory -Force -Path $dir | Out-Null; fsutil file createnew (Join-Path $dir $name) ($mb * 1MB) | Out-Null }
@@ -68,7 +70,28 @@ jobs:
           # Shortcut and startup entry for the broken program (Force remove should find both)
           $sh = New-Object -ComObject WScript.Shell
           $l = $sh.CreateShortcut("$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Repairit.lnk"); $l.TargetPath = "$rep\Repairit.exe"; $l.Save()
-          Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' 'RepairitTray' "`"$rep\Repairit.exe`" /tray"
+          $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          if (-not (Test-Path $run)) { New-Item -Path $run | Out-Null }
+          New-ItemProperty -Path $run -Name 'RepairitTray' -Value "`"$rep\Repairit.exe`" /tray" -PropertyType String -Force | Out-Null
+          # Filmora's own app data: caches (safe to clear), settings, and its registry settings
+          $floc = "$env:LOCALAPPDATA\Wondershare Filmora"
+          Make "$floc\Cache" "data_0.bin" 120
+          Make "$floc\GPUCache" "index.bin" 30
+          Make "$floc\logs" "filmora.log" 10
+          Make "$floc\profile" "settings.json" 1
+          New-Item -Path 'HKCU:\Software\Wondershare\Filmora' -Force | Out-Null
+          New-ItemProperty -Path 'HKCU:\Software\Wondershare\Filmora' -Name 'Language' -Value 'en' -Force | Out-Null
+          # A program from a company folder (like Google's Quick Share): Windows doesn't record where it lives
+          Make "$env:ProgramFiles\Google\Quick Share" "nearby_share.exe" 30
+          Make "$env:LOCALAPPDATA\Google\Quick Share" "state.db" 25
+          Make "$env:LOCALAPPDATA\Google\SomethingElse" "big.bin" 200
+          $k = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\QuickShareTest'
+          New-Item -Path $k -Force | Out-Null
+          Set-ItemProperty $k DisplayName 'Quick Share'
+          Set-ItemProperty $k Publisher 'Google LLC'
+          Set-ItemProperty $k DisplayVersion '1.0.2757.0'
+          Set-ItemProperty $k UninstallString '"C:\Program Files\Google\Quick Share\uninstall.exe"'
+          New-ItemProperty $k EstimatedSize -Value 40000 -PropertyType DWord -Force | Out-Null
           # Data on the second drive
           if (Test-Path 'D:\') {
             1..3 | % { Make "D:\Games\Old Racing Game\data" "pack$_.pak" 200 }

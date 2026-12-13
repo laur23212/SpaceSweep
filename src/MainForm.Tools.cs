@@ -244,6 +244,147 @@ namespace SpaceSweep
             }, TaskScheduler.FromCurrentSynchronizationContext());
         }
 
+        // ================================================================== clear cache / reset
+        DirNode FindNode(string path) { return Analysis.FindAnywhere(scans.Values, path); }
+
+        void AddCleanRows(ViewModel vm, InstalledProgram p)
+        {
+            var cache = AppClean.CachePlan(p, FindNode);
+            long cacheBytes = cache.Where(i => i.Kind == CleanKind.Cache).Sum(i => i.Size);
+            int cacheCount = cache.Count(i => i.Kind == CleanKind.Cache);
+            long dl = cache.Where(i => i.Kind == CleanKind.Download).Sum(i => i.Size);
+            vm.Rows.Add(new Row { Kind = RowKind.Header, Text = "Clean up" });
+            vm.Rows.Add(new Row
+            {
+                Text = "Clear cache",
+                SubText = cacheCount == 0 && dl == 0 ? "No cache folders found in its data"
+                        : Fmt.Size(cacheBytes) + " in " + cacheCount + " cache folders" + (dl > 0 ? " (+ " + Fmt.Size(dl) + " downloaded content, optional)" : "") + "  ·  settings and sign-ins stay",
+                SizeText = cacheBytes > 0 ? Fmt.Size(cacheBytes) : null,
+                IconGlyph = GBroom, Marker = Palette[3],
+                Open = () => ShowClean(p, false),
+                Buttons = { new RowButton { Glyph = GBroom, Text = "Clear cache", Primary = true, Disabled = cacheCount == 0 && dl == 0, Click = () => ShowClean(p, false) } }
+            });
+            var reset = AppClean.ResetPlan(p, FindNode);
+            long resetBytes = reset.Sum(i => i.Size);
+            vm.Rows.Add(new Row
+            {
+                Text = "Reset to fresh install",
+                SubText = reset.Count == 0 ? "No settings or data found for it"
+                        : "Removes its settings and data (" + Fmt.Size(resetBytes) + ") so it starts like it was just installed  ·  the program stays",
+                IconGlyph = GRefresh, Marker = Theme.Warn,
+                Open = () => ShowClean(p, true),
+                Buttons = { new RowButton { Glyph = GRefresh, Text = "Reset", Disabled = reset.Count == 0, Click = () => ShowClean(p, true) } }
+            });
+        }
+
+        void ShowClean(InstalledProgram p, bool reset)
+        {
+            var plan = reset ? AppClean.ResetPlan(p, FindNode) : AppClean.CachePlan(p, FindNode);
+            if (plan.Count == 0) { screen.Toast(reset ? "Nothing to reset for " + p.Name : "No cache found for " + p.Name); return; }
+            NavigateTo(() => BuildClean(p, plan, reset));
+        }
+
+        List<ProcGroup> RunningFrom(InstalledProgram p)
+        {
+            if (p.InstallLocation.Length == 0) return new List<ProcGroup>();
+            string prefix = p.InstallLocation.TrimEnd('\\') + "\\";
+            return Locks.Running().Where(g => g.ExePath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToList();
+        }
+
+        ViewModel BuildClean(InstalledProgram p, List<CleanItem> plan, bool reset)
+        {
+            var vm = new ViewModel
+            {
+                Title = (reset ? "Reset " : "Clear cache of ") + p.Name,
+                Subtitle = reset ? "Make it start like it was just installed" : "Remove files it can rebuild by itself"
+            };
+            long sel = plan.Where(i => i.Selected).Sum(i => i.Size);
+            vm.Rows.Add(new Row
+            {
+                Kind = RowKind.Para,
+                Text = reset
+                    ? "Removes everything " + p.Name + " keeps about you: its settings, sign-ins, history and data, plus its settings in the registry. The program itself stays installed and starts like new. Folders go to the Recycle Bin, so you can restore them."
+                    : "Cache folders only hold files the app rebuilds when it needs them, so your settings and sign-ins stay. They're deleted directly. Downloaded content (for example stock footage) is kept unless you switch it on; the app can download it again."
+            });
+            var running = RunningFrom(p);
+            if (running.Count > 0)
+                vm.Rows.Add(new Row { Kind = RowKind.Note, Text = p.Name + " is running — it will be closed first. Save your work in it now." });
+            vm.Rows.Add(new Row
+            {
+                Text = reset ? "Reset now" : "Clear now",
+                SubText = plan.Count(i => i.Selected) + " items  ·  " + Fmt.Size(sel),
+                IconGlyph = reset ? GRefresh : GBroom, Marker = reset ? Theme.Warn : Palette[3],
+                Open = () => RunClean(p, plan, reset),
+                Buttons = { new RowButton { Glyph = reset ? GRefresh : GBroom, Text = reset ? "Reset now" : "Clear now", Primary = true, Danger = reset, Click = () => RunClean(p, plan, reset) } }
+            });
+            foreach (var group in plan.GroupBy(i => i.Kind))
+            {
+                string head = group.Key == CleanKind.Cache ? "Cache folders" : group.Key == CleanKind.Download ? "Downloaded content (can be downloaded again)"
+                            : group.Key == CleanKind.Data ? "Its data folders" : "Its settings in the registry";
+                vm.Rows.Add(new Row { Kind = RowKind.Header, Text = head, SizeText = group.Key == CleanKind.Registry ? null : Fmt.Size(group.Sum(i => i.Size)) });
+                foreach (var item in group)
+                {
+                    var it = item;
+                    Action toggle = () => { it.Selected = !it.Selected; screen.RefreshAll(); };
+                    var row = new Row
+                    {
+                        Text = it.Kind == CleanKind.Registry ? it.Label : it.Label,
+                        SubText = it.Kind == CleanKind.Registry ? "Registry key" : it.Path,
+                        SizeText = it.Kind == CleanKind.Registry ? null : Fmt.Size(it.Size),
+                        IconGlyph = it.Kind == CleanKind.Registry ? GGear : GFolder,
+                        Marker = it.Selected ? (reset ? Theme.Warn : Palette[3]) : Grey,
+                        Open = toggle
+                    };
+                    if (it.Kind != CleanKind.Registry) row.Buttons.Add(OpenButton(it.Path));
+                    row.Buttons.Add(new RowButton { Glyph = it.Selected ? GCheck : null, Text = it.Selected ? "Remove" : "Keep", Primary = it.Selected, Click = toggle });
+                    vm.Rows.Add(row);
+                }
+            }
+            return vm;
+        }
+
+        void RunClean(InstalledProgram p, List<CleanItem> plan, bool reset)
+        {
+            var chosen = plan.Where(i => i.Selected).ToList();
+            if (chosen.Count == 0) { screen.Toast("Nothing selected"); return; }
+            long bytes = chosen.Sum(i => i.Size);
+            string q = reset
+                ? "Reset " + p.Name + "?\n\nIts settings, sign-ins and data (" + Fmt.Size(bytes) + ") go to the Recycle Bin and it will start like it was just installed."
+                : "Clear " + Fmt.Size(bytes) + " of cache from " + p.Name + "?";
+            if (RunningFrom(p).Count > 0) q += "\n\n" + p.Name + " is running and will be closed first.";
+            if (MessageBox.Show(this, q, "SpaceSweep", MessageBoxButtons.YesNo, reset ? MessageBoxIcon.Warning : MessageBoxIcon.Question) != DialogResult.Yes) return;
+            var failed = DoClean(p, plan);
+            long freed = chosen.Where(i => !failed.Contains(i)).Sum(i => i.Size);
+            if (failed.Count > 0)
+                ShowError("Some items couldn't be removed (still in use or protected):\n\n" + string.Join("\n", failed.Select(f => f.Path)));
+            screen.Back();
+            screen.Toast(reset ? p.Name + " was reset — it will start like new" : "Cleared " + Fmt.Size(freed) + " of cache from " + p.Name);
+        }
+
+        /// <summary>Ends the app if needed, removes the selected items and updates the sizes. Returns what's left.</summary>
+        List<CleanItem> DoClean(InstalledProgram p, List<CleanItem> plan)
+        {
+            Cursor = Cursors.WaitCursor;
+            try
+            {
+                var blockers = AppClean.Blockers(p, plan).Where(l => !l.Critical).ToList();
+                if (blockers.Count > 0) { string m; Locks.End(blockers, out m); if (m != null) Log("clean: " + m); }
+                var failed = AppClean.Run(plan);
+                bool recycled = false;
+                foreach (var it in plan.Where(i => i.Selected && i.Kind != CleanKind.Registry))
+                {
+                    var n = FindNode(it.Path);
+                    if (n == null) continue;
+                    if (!Directory.Exists(it.Path)) Tree.Remove(n);
+                    else if (n.Parent != null) Tree.Replace(n, new Scanner().Scan(it.Path));
+                    if (it.Kind != CleanKind.Cache) recycled = true;
+                }
+                AfterChange(recycled);
+                return failed;
+            }
+            finally { Cursor = Cursors.Default; }
+        }
+
         // ================================================================== updates (modelled on Dafin)
         ReleaseInfo available;
         string stagedExe;
@@ -701,6 +842,39 @@ namespace SpaceSweep
                 string msg;
                 var failed = ForceRemove.Run(plan, out msg);
                 Log("FORCE REMOVE: failed=" + failed.Count + " msg=" + msg + " stillInstalled=" + ProgramCatalog.StillInstalled(p) + " folderExists=" + Directory.Exists(p.InstallLocation));
+            });
+            Step("precise-data", () =>
+            {
+                foreach (var p in programs.Where(x => x.Name.StartsWith("Quick Share") || x.Name.StartsWith("Google Chrome") || x.Name.StartsWith("Wondershare")))
+                    Log("DATA " + p.Name + ": install=" + p.InstallLocation + " (" + Fmt.Size(p.InstallBytes) + ", measured=" + p.SizeMeasured + ")  own=" + Fmt.Size(p.DataBytes) +
+                        " [" + string.Join("; ", p.DataFolders) + "]  company(not counted)=[" + string.Join("; ", p.SharedFolders) + "]");
+                var qs = programs.FirstOrDefault(x => x.Name.StartsWith("Quick Share"));
+                if (qs != null) { ShowRootView(BuildPrograms, "programs"); NavigateTo(() => BuildProgram(qs)); Shot("20-quick-share.png"); }
+            });
+            Step("clean", () =>
+            {
+                var p = programs.FirstOrDefault(x => x.Name.StartsWith("Wondershare Filmora"));
+                if (p == null) { Log("no Filmora test program"); return; }
+                ShowRootView(BuildPrograms, "programs");
+                NavigateTo(() => BuildProgram(p));
+                screen.SelectRow(screen.Current.Rows.FindIndex(r => r.Text == "Clear cache"));
+                Shot("21-program-cleanup.png");
+                var cache = AppClean.CachePlan(p, FindNode);
+                foreach (var it in cache) Log("  cache plan: " + it.Kind + " " + (it.Selected ? "REMOVE" : "keep") + " " + Fmt.Size(it.Size) + " " + it.Path);
+                NavigateTo(() => BuildClean(p, cache, false));
+                Shot("22-clear-cache.png");
+                var failed = DoClean(p, cache);
+                string loc = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Wondershare Filmora");
+                Log("CLEAR CACHE: failed=" + failed.Count + " cacheEmpty=" + !Directory.EnumerateFiles(Path.Combine(loc, "Cache")).Any() +
+                    " settingsKept=" + File.Exists(Path.Combine(loc, @"profile\settings.json")) + " downloadsKept=" + Directory.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), @"Wondershare Filmora\Downloads")));
+                var reset = AppClean.ResetPlan(p, FindNode);
+                foreach (var it in reset) Log("  reset plan: " + it.Kind + " " + it.Path);
+                NavigateTo(() => BuildClean(p, reset, true));
+                Shot("23-reset.png");
+                failed = DoClean(p, reset);
+                bool regGone;
+                using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Wondershare\Filmora")) regGone = k == null;
+                Log("RESET: failed=" + failed.Count + " dataGone=" + !Directory.Exists(loc) + " registryGone=" + regGone + " programFilesKept=" + Directory.Exists(p.InstallLocation));
             });
             Step("settings", () => { ShowRootView(BuildSettings, "settings", true); Shot("17-settings.png"); });
             Step("update-banner", () =>

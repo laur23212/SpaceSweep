@@ -119,13 +119,14 @@ namespace SpaceSweep
             var roots = DataRoots();
             foreach (var p in programs)
             {
-                var node = FindAnywhere(scans, p.InstallLocation);
-                if (node != null && node.Size > 0) { p.InstallBytes = node.Size; p.SizeMeasured = true; }
-                else { p.InstallBytes = p.EstimatedBytes; p.SizeMeasured = false; }
                 p.DataFolders.Clear();
                 p.DataBytes = 0;
                 p.SharedFolders.Clear();
                 p.SharedBytes = 0;
+                FixCompanyInstallFolder(p, programs, scans);
+                var node = FindAnywhere(scans, p.InstallLocation);
+                if (node != null && node.Size > 0) { p.InstallBytes = node.Size; p.SizeMeasured = true; }
+                else { p.InstallBytes = p.EstimatedBytes; p.SizeMeasured = false; }
             }
             // Program Files style roots first, so install folders that Windows didn't record are known.
             roots.Sort((x, y) => y.ProgramFiles.CompareTo(x.ProgramFiles));
@@ -133,53 +134,75 @@ namespace SpaceSweep
             {
                 var rn = FindAnywhere(scans, r.Path);
                 if (rn == null || rn.Children == null) continue;
-                foreach (var c in rn.Children)
-                {
-                    string norm = ProgramCatalog.Norm(c.Name);
-                    if (NotLeftovers.Contains(norm)) continue;
-                    if (norm.StartsWith("microsoft") || norm.StartsWith("windows")) continue;
-                    string cp = c.FullPath;
-                    // Score every program; the folder goes to the best-matching ones only.
-                    int best = 0;
-                    var winners = new List<InstalledProgram>();
-                    foreach (var p in programs)
-                    {
-                        if (Overlaps(cp, p.InstallLocation)) { best = -1; break; }
-                        int sc = ProgramCatalog.MatchScore(c.Name, p, r.ProgramFiles);
-                        if (sc <= 0) continue;
-                        if (sc > best) { best = sc; winners.Clear(); }
-                        if (sc == best) winners.Add(p);
-                    }
-                    if (best <= 0 || winners.Count == 0) continue;
-                    if (r.ProgramFiles && winners.Count == 1 && !winners[0].SizeMeasured)
-                    {
-                        // Windows didn't say where it's installed, but this is clearly its folder.
-                        var w = winners[0];
-                        w.InstallLocation = cp;
-                        w.InstallBytes = c.Size;
-                        w.SizeMeasured = true;
-                        continue;
-                    }
-                    bool shared = best < 3 && winners.Count > 1;
-                    foreach (var p in winners)
-                    {
-                        if (shared) { p.SharedFolders.Add(cp); p.SharedBytes += c.Size; }
-                        else { p.DataFolders.Add(cp); p.DataBytes += c.Size; }
-                    }
-                }
+                foreach (var c in rn.Children) Consider(c, r.ProgramFiles, 0, programs);
             }
-            // A folder that is another program's install folder isn't this program's data.
-            var installs = programs.Where(x => x.SizeMeasured && x.InstallLocation.Length > 0).Select(x => x.InstallLocation).ToList();
             foreach (var p in programs)
             {
-                int removed = p.DataFolders.RemoveAll(f => installs.Any(i => Overlaps(f, i)));
-                removed += p.SharedFolders.RemoveAll(f => installs.Any(i => Overlaps(f, i)));
-                if (removed == 0) continue;
                 p.DataBytes = 0;
                 foreach (var f in p.DataFolders) { var n = FindAnywhere(scans, f); if (n != null) p.DataBytes += n.Size; }
                 p.SharedBytes = 0;
                 foreach (var f in p.SharedFolders) { var n = FindAnywhere(scans, f); if (n != null) p.SharedBytes += n.Size; }
             }
+        }
+
+        /// <summary>When Windows says a program lives in a company folder (C:\Program Files\Google), use the
+        /// program's own subfolder inside it, or nothing (Windows' estimate) when there isn't one.</summary>
+        static void FixCompanyInstallFolder(InstalledProgram p, List<InstalledProgram> programs, ICollection<ScanResult> scans)
+        {
+            if (p.InstallLocation.Length == 0) return;
+            string leaf = ProgramCatalog.Norm(Path.GetFileName(p.InstallLocation.TrimEnd('\\')));
+            if (!p.PublisherKeys.Contains(leaf)) return;
+            var node = FindAnywhere(scans, p.InstallLocation);
+            if (node == null || node.Children == null) return;
+            DirNode own = null;
+            foreach (var c in node.Children)
+                if (ProgramCatalog.NameScore(c.Name, p) >= 3) { own = c; break; }
+            if (own != null) { p.InstallLocation = own.FullPath; return; }
+            bool othersInside = programs.Any(o => o != p && o.InstallLocation.Length > 0 &&
+                o.InstallLocation.StartsWith(p.InstallLocation.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase));
+            if (othersInside || node.Children.Count > 1) p.InstallLocation = "";
+        }
+
+        static bool IsInsideOrEqual(string path, string folder)
+        {
+            if (string.IsNullOrEmpty(path) || string.IsNullOrEmpty(folder)) return false;
+            string a = path.TrimEnd('\\') + "\\", b = folder.TrimEnd('\\') + "\\";
+            return a.StartsWith(b, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>Decides who a folder belongs to. Only a folder named after the program counts as its data.
+        /// A folder named after the company is never counted for anyone; SpaceSweep looks one level inside it
+        /// for the program's own subfolder instead, and lists the company folder as "not counted".</summary>
+        static void Consider(DirNode c, bool pf, int depth, List<InstalledProgram> programs)
+        {
+            string norm = ProgramCatalog.Norm(c.Name);
+            if (depth == 0 && (NotLeftovers.Contains(norm) || norm.StartsWith("microsoft") || norm.StartsWith("windows"))) return;
+            string cp = c.FullPath;
+            // Part of some program's install folder: not data.
+            if (programs.Any(p => IsInsideOrEqual(cp, p.InstallLocation))) return;
+            bool holdsInstalls = programs.Any(p => p.InstallLocation.Length > 0 && IsInsideOrEqual(p.InstallLocation, cp));
+
+            var named = programs.Where(p => ProgramCatalog.NameScore(c.Name, p) >= 3).ToList();
+            if (named.Count > 0 && !holdsInstalls)
+            {
+                if (pf && named.Count == 1 && !named[0].SizeMeasured)
+                {
+                    // Windows didn't say where it's installed, but this folder is named after it.
+                    named[0].InstallLocation = cp;
+                    named[0].InstallBytes = c.Size;
+                    named[0].SizeMeasured = true;
+                    return;
+                }
+                foreach (var p in named) if (!p.DataFolders.Contains(cp)) p.DataFolders.Add(cp);
+                return;
+            }
+            if (depth > 0) return;
+            var company = programs.Where(p => p.PublisherKeys.Contains(norm)).ToList();
+            if (company.Count == 0 && !holdsInstalls) return;
+            if (c.Children != null)
+                foreach (var gc in c.Children) Consider(gc, pf, depth + 1, programs);
+            if (!holdsInstalls)
+                foreach (var p in company) if (!p.SharedFolders.Contains(cp)) p.SharedFolders.Add(cp);
         }
 
         public static Analysis Build(ScanResult drive, List<InstalledProgram> programs, ICollection<ScanResult> scans)

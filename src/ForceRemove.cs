@@ -46,8 +46,8 @@ namespace SpaceSweep
             foreach (var f in p.SharedFolders.Where(Directory.Exists))
                 items.Add(new RemovalItem
                 {
-                    Kind = RemovalKind.Folder, Label = "Shared data folder", Path = f, Size = sizeOf(f), Selected = false,
-                    Detail = f + "  ·  also used by other programs from " + (p.Publisher.Length > 0 ? p.Publisher : "this company"),
+                    Kind = RemovalKind.Folder, Label = "Company folder", Path = f, Size = sizeOf(f), Selected = false,
+                    Detail = f + "  ·  may hold data of other programs from " + (p.Publisher.Length > 0 ? p.Publisher : "this company"),
                     NeedsAdmin = NeedsAdminPath(f)
                 });
 
