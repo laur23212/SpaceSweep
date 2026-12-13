@@ -76,11 +76,21 @@ namespace SpaceSweep
         public static List<CleanItem> ResetPlan(InstalledProgram p, Func<string, DirNode> find)
         {
             var items = new List<CleanItem>();
+            string docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments).TrimEnd('\\') + "\\";
             foreach (var folder in p.DataFolders)
             {
                 var n = find(folder);
-                if (n != null) items.Add(Item(CleanKind.Data, n));
-                else if (Directory.Exists(folder)) items.Add(new CleanItem { Kind = CleanKind.Data, Path = folder, Label = System.IO.Path.GetFileName(folder) });
+                CleanItem it = null;
+                if (n != null) it = Item(CleanKind.Data, n);
+                else if (Directory.Exists(folder)) it = new CleanItem { Kind = CleanKind.Data, Path = folder, Label = System.IO.Path.GetFileName(folder) };
+                if (it == null) continue;
+                // Folders in Documents often hold your own projects and exports: kept unless you switch them on.
+                if (folder.StartsWith(docs, StringComparison.OrdinalIgnoreCase))
+                {
+                    it.Selected = false;
+                    it.Label += "  (in Documents — may hold your own projects)";
+                }
+                items.Add(it);
             }
             foreach (var key in RegistrySettings(p))
                 items.Add(new CleanItem { Kind = CleanKind.Registry, Path = key, Label = @"HKEY_CURRENT_USER\" + key });

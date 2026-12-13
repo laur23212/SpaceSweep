@@ -868,13 +868,14 @@ namespace SpaceSweep
                 Log("CLEAR CACHE: failed=" + failed.Count + " cacheGone=" + (!Directory.Exists(Path.Combine(loc, "Cache")) || !Directory.EnumerateFiles(Path.Combine(loc, "Cache")).Any()) +
                     " settingsKept=" + File.Exists(Path.Combine(loc, @"profile\settings.json")) + " downloadsKept=" + Directory.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), @"Wondershare Filmora\Downloads")));
                 var reset = AppClean.ResetPlan(p, FindNode);
-                foreach (var it in reset) Log("  reset plan: " + it.Kind + " " + it.Path);
+                foreach (var it in reset) Log("  reset plan: " + it.Kind + " " + (it.Selected ? "REMOVE" : "keep") + " " + it.Path);
                 NavigateTo(() => BuildClean(p, reset, true));
                 Shot("23-reset.png");
                 failed = DoClean(p, reset);
                 bool regGone;
                 using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Wondershare\Filmora")) regGone = k == null;
-                Log("RESET: failed=" + failed.Count + " dataGone=" + !Directory.Exists(loc) + " registryGone=" + regGone + " programFilesKept=" + Directory.Exists(p.InstallLocation));
+                Log("RESET: failed=" + failed.Count + " dataGone=" + !Directory.Exists(loc) + " registryGone=" + regGone + " programFilesKept=" + Directory.Exists(p.InstallLocation) +
+                    " documentsKept=" + Directory.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Wondershare Filmora")));
             });
             Step("settings", () => { ShowRootView(BuildSettings, "settings", true); Shot("17-settings.png"); });
             Step("update-banner", () =>
