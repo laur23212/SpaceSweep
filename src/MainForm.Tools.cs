@@ -865,7 +865,7 @@ namespace SpaceSweep
                 Shot("22-clear-cache.png");
                 var failed = DoClean(p, cache);
                 string loc = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Wondershare Filmora");
-                Log("CLEAR CACHE: failed=" + failed.Count + " cacheEmpty=" + !Directory.EnumerateFiles(Path.Combine(loc, "Cache")).Any() +
+                Log("CLEAR CACHE: failed=" + failed.Count + " cacheGone=" + (!Directory.Exists(Path.Combine(loc, "Cache")) || !Directory.EnumerateFiles(Path.Combine(loc, "Cache")).Any()) +
                     " settingsKept=" + File.Exists(Path.Combine(loc, @"profile\settings.json")) + " downloadsKept=" + Directory.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), @"Wondershare Filmora\Downloads")));
                 var reset = AppClean.ResetPlan(p, FindNode);
                 foreach (var it in reset) Log("  reset plan: " + it.Kind + " " + it.Path);

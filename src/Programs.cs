@@ -55,7 +55,9 @@ namespace SpaceSweep
             "company","technologies","technology","visual","net","core","host","helper","updater","office","media","video",
             "audio","web","cloud","assistant","center","centre","control","panel","engine","shared","release","install",
             "uninstall","portable","mobile","device","devices","amd64","arm64","local","roaming","temp","cache","settings",
-            "config","documents","assets","download","downloads","backup","logs","default","global","team","project","projects"
+            "config","documents","assets","download","downloads","backup","logs","default","global","team","project","projects",
+            "share","quick","smart","easy","fast","simple","power","connect","link","sync","drive","print","scan","photo","photos",
+            "music","studio","creative","pack","help","tray","agent","monitor","remote","cleaner","viewer","editor","reader","writer"
         });
 
         static readonly HashSet<string> CompanyWords = new HashSet<string>(new[] {
@@ -295,10 +297,12 @@ namespace SpaceSweep
         public static int NameScore(string folderName, InstalledProgram p)
         {
             string fk = Norm(folderName);
-            if (fk.Length < 3 || p.PublisherKeys.Contains(fk)) return 0;
+            if (fk.Length < 3) return 0;
+            // A program named like its company (LLVM by LLVM, Zoom by Zoom): its folder is its own.
+            if (p.NameKey.Length >= 3 && fk == p.NameKey) return 3;
+            if (p.PublisherKeys.Contains(fk)) return 0;
             if (p.NameKey.Length >= 4)
             {
-                if (fk == p.NameKey) return 3;
                 if (fk.Length >= 5 && fk.StartsWith(p.NameKey)) return 3;
                 // "Quick Share" in "Google Quick Share": the program's name without the company name
                 foreach (var pk in p.PublisherKeys)

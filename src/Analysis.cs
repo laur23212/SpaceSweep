@@ -175,6 +175,12 @@ namespace SpaceSweep
         /// for the program's own subfolder instead, and lists the company folder as "not counted".</summary>
         static void Consider(DirNode c, bool pf, int depth, List<InstalledProgram> programs)
         {
+            Consider(c, pf, depth, programs, programs);
+        }
+
+        /// <param name="candidates">Inside a company folder, only that company's programs.</param>
+        static void Consider(DirNode c, bool pf, int depth, List<InstalledProgram> programs, List<InstalledProgram> candidates)
+        {
             string norm = ProgramCatalog.Norm(c.Name);
             if (depth == 0 && (NotLeftovers.Contains(norm) || norm.StartsWith("microsoft") || norm.StartsWith("windows"))) return;
             string cp = c.FullPath;
@@ -182,7 +188,7 @@ namespace SpaceSweep
             if (programs.Any(p => IsInsideOrEqual(cp, p.InstallLocation))) return;
             bool holdsInstalls = programs.Any(p => p.InstallLocation.Length > 0 && IsInsideOrEqual(p.InstallLocation, cp));
 
-            var named = programs.Where(p => ProgramCatalog.NameScore(c.Name, p) >= 3).ToList();
+            var named = candidates.Where(p => ProgramCatalog.NameScore(c.Name, p) >= 3).ToList();
             if (named.Count > 0 && !holdsInstalls)
             {
                 if (pf && named.Count == 1 && !named[0].SizeMeasured)
@@ -198,9 +204,9 @@ namespace SpaceSweep
             }
             if (depth > 0) return;
             var company = programs.Where(p => p.PublisherKeys.Contains(norm)).ToList();
-            if (company.Count == 0 && !holdsInstalls) return;
+            if (company.Count == 0) return;
             if (c.Children != null)
-                foreach (var gc in c.Children) Consider(gc, pf, depth + 1, programs);
+                foreach (var gc in c.Children) Consider(gc, pf, depth + 1, programs, company);
             if (!holdsInstalls)
                 foreach (var p in company) if (!p.SharedFolders.Contains(cp)) p.SharedFolders.Add(cp);
         }

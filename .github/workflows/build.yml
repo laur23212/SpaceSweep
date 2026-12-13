@@ -85,6 +85,7 @@ jobs:
           Make "$env:ProgramFiles\Google\Quick Share" "nearby_share.exe" 30
           Make "$env:LOCALAPPDATA\Google\Quick Share" "state.db" 25
           Make "$env:LOCALAPPDATA\Google\SomethingElse" "big.bin" 200
+          Make "$env:LOCALAPPDATA\OtherVendor\share" "unrelated.bin" 40
           $k = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\QuickShareTest'
           New-Item -Path $k -Force | Out-Null
           Set-ItemProperty $k DisplayName 'Quick Share'
