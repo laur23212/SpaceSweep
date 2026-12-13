@@ -121,6 +121,7 @@ jobs:
       - name: Test install, update and uninstall
         if: steps.build.outcome == 'success'
         id: lifecycle
+        timeout-minutes: 10
         continue-on-error: true
         shell: pwsh
         run: |
@@ -129,23 +130,23 @@ jobs:
           $inst = "$env:LOCALAPPDATA\Programs\SpaceSweep\SpaceSweep.exe"
           $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SpaceSweep'
           $result = "$env:LOCALAPPDATA\SpaceSweep\update-result.txt"
-          $p = Start-Process $exe -ArgumentList '--install', '--silent' -PassThru -Wait
+          $p = Start-Process $exe -ArgumentList '--install', '--silent' -PassThru; $p.WaitForExit(120000) | Out-Null
           $out += "install exit=$($p.ExitCode) exe=$(Test-Path $inst) startmenu=$(Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\SpaceSweep.lnk")"
           $r = Get-ItemProperty $key
           $out += "registry: $($r.DisplayName) $($r.DisplayVersion) | $($r.UninstallString)"
           # Update without restart: a dummy process stands in for the running app
           $dummy = Start-Process ping -ArgumentList '-n', '4', '127.0.0.1' -PassThru -WindowStyle Hidden
           Copy-Item $exe "$env:TEMP\SpaceSweep-new.exe"
-          $h = Start-Process "$env:TEMP\SpaceSweep-new.exe" -ArgumentList '--apply-update', '--pid', $dummy.Id, '--target', $inst -PassThru -Wait
+          $h = Start-Process "$env:TEMP\SpaceSweep-new.exe" -ArgumentList '--apply-update', '--pid', $dummy.Id, '--target', $inst -PassThru; $h.WaitForExit(180000) | Out-Null
           $out += "apply-update exit=$($h.ExitCode) result=$(Get-Content $result -ErrorAction SilentlyContinue) previous=$(Test-Path "$env:LOCALAPPDATA\Programs\SpaceSweep\SpaceSweep.previous.exe")"
           Remove-Item $result -ErrorAction SilentlyContinue
           # Update with restart: the helper starts the new copy and waits for it to report in
           $dummy = Start-Process ping -ArgumentList '-n', '3', '127.0.0.1' -PassThru -WindowStyle Hidden
-          $h = Start-Process "$env:TEMP\SpaceSweep-new.exe" -ArgumentList '--apply-update', '--pid', $dummy.Id, '--target', $inst, '--relaunch' -PassThru -Wait
+          $h = Start-Process "$env:TEMP\SpaceSweep-new.exe" -ArgumentList '--apply-update', '--pid', $dummy.Id, '--target', $inst, '--relaunch' -PassThru; $h.WaitForExit(180000) | Out-Null
           $out += "apply-update+relaunch exit=$($h.ExitCode) result=$(Get-Content $result -ErrorAction SilentlyContinue) running=$((Get-Process SpaceSweep -ErrorAction SilentlyContinue | Measure-Object).Count)"
           Get-Process SpaceSweep -ErrorAction SilentlyContinue | Stop-Process -Force
           Start-Sleep 2
-          $u = Start-Process $inst -ArgumentList '--uninstall', '--silent' -PassThru -Wait
+          $u = Start-Process $inst -ArgumentList '--uninstall', '--silent' -PassThru; $u.WaitForExit(120000) | Out-Null
           Start-Sleep 7
           $out += "uninstall exit=$($u.ExitCode) folderGone=$(-not (Test-Path "$env:LOCALAPPDATA\Programs\SpaceSweep")) registryGone=$(-not (Test-Path $key)) startmenuGone=$(-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\SpaceSweep.lnk"))"
           $out | Set-Content shots\lifecycle.txt
