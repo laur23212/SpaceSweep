@@ -7,6 +7,7 @@ using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
@@ -221,7 +222,29 @@ namespace SpaceSweep
             }
             if (File.Exists(target)) File.Delete(target);
             File.Move(part, target);
+            // Defence in depth: once this copy is signed, only accept an update from the same publisher.
+            string mine = PublisherOf(CurrentExe);
+            if (mine != null)
+            {
+                string theirs = PublisherOf(target);
+                if (theirs == null || !string.Equals(mine, theirs, StringComparison.OrdinalIgnoreCase))
+                {
+                    try { File.Delete(target); } catch { }
+                    throw new InvalidOperationException("The downloaded update isn't signed by the same publisher as this copy, so it was rejected.");
+                }
+            }
             return target;
+        }
+
+        /// <summary>The Authenticode signer of an exe (its certificate subject), or null when unsigned.</summary>
+        public static string PublisherOf(string path)
+        {
+            try
+            {
+                using (var c = new X509Certificate2(X509Certificate.CreateFromSignedFile(path)))
+                    return c.Subject;
+            }
+            catch { return null; }
         }
 
         /// <summary>Starts the verified new exe as the update helper. It waits for this process to exit.</summary>
@@ -374,6 +397,11 @@ namespace SpaceSweep
             return InstalledExe;
         }
 
+        static string PsQuote(string text)
+        {
+            return "'" + (text ?? "").Replace("'", "''") + "'";
+        }
+
         public static void Uninstall()
         {
             try { File.Delete(StartMenuLink); } catch { }
@@ -381,11 +409,18 @@ namespace SpaceSweep
             try { Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, false); } catch { }
             try { Directory.Delete(Path.Combine(Settings.DataDir, "updates"), true); } catch { }
             Settings.DeleteAll();
-            // The running exe can't delete itself: a hidden command prompt removes the folder a moment after we exit.
+            // The running exe can't remove its own folder, so a short helper waits for this process to
+            // exit and then deletes it. It waits on the real process id (not a ping-as-timer, which
+            // antivirus heuristics treat as a self-delete signature) and names what it does plainly.
             if (Directory.Exists(InstallDir))
             {
-                string cmd = "/c ping 127.0.0.1 -n 3 >nul & rmdir /s /q \"" + InstallDir + "\"";
-                Process.Start(new ProcessStartInfo("cmd.exe", cmd) { UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden, WorkingDirectory = Path.GetTempPath() });
+                int pid = Process.GetCurrentProcess().Id;
+                string script = "Wait-Process -Id " + pid + " -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 400; "
+                    + "Remove-Item -LiteralPath " + PsQuote(InstallDir) + " -Recurse -Force -ErrorAction SilentlyContinue";
+                Process.Start(new ProcessStartInfo("powershell.exe", "-NoProfile -WindowStyle Hidden -Command \"" + script + "\"")
+                {
+                    UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden, WorkingDirectory = Path.GetTempPath()
+                });
             }
         }
     }

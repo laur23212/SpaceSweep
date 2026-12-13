@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.1
+
+- Reduced antivirus false positives: removed the `ping`-timer self-delete idiom used after uninstall (a pattern heuristics flag) in favour of a helper that waits on the process and then removes the folder, and added clearer program metadata. See `SIGNING.md` for how to sign the app, which is the real fix.
+- When this copy is code-signed, the updater now accepts a new version only if it's signed by the same publisher, on top of the existing SHA-256 check.
+
 ## 1.2.0
 
 - **End task for folders in use**: when Windows says a folder or file is "open in another program", SpaceSweep shows which programs are using it, with an End task button for each, and deletes it once they're closed.

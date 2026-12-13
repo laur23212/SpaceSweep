@@ -34,6 +34,27 @@ jobs:
           type build-log.txt
           exit /b %RC%
 
+      - name: Sign the exe (only when a signing certificate is configured)
+        # Skipped until you set the repository variable SIGN to 'true' and add the secrets below.
+        # Azure Artifact Signing (formerly Trusted Signing): see SIGNING.md. For a Certum/OV token,
+        # replace this with your signtool command. When signing runs, the SIGNED exe is what gets
+        # tested and released.
+        if: steps.build.outcome == 'success' && vars.SIGN == 'true'
+        continue-on-error: true
+        uses: azure/trusted-signing-action@v0
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
       - name: Create fake app data, leftovers, locked files and a broken program to test against
         if: steps.build.outcome == 'success'
         continue-on-error: true
