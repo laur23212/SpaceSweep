@@ -1,0 +1,2 @@
+XIO:  fatal IO error 0 (Success) on X server ":99"
+      after 873 requests (873 known processed) with 0 events remaining.

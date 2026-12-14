@@ -1,0 +1,42 @@
+shot 01-overview.png: Overview (14 rows)
+shot 02-drive.png: System (/) (11 rows)
+shot 03-appdata.png: App data & settings (15 rows)
+shot 04-leftovers.png: Possible leftovers (3 rows)
+shot 05-folder.png: org.removed.OldApp (1 rows)
+shot 06-folder-crumbs.png: data (1 rows)
+shot 07-program.png: Lumina Video Editor (9 rows)
+shot 08-clear-cache.png: Clear cache of Lumina Video Editor (4 rows)
+shot 09-reset.png: Reset Lumina Video Editor (6 rows)
+shot 10-programs.png: Programs (9 rows)
+shot 11-largest-files.png: Largest files (51 rows)
+shot 12-running.png: Running programs (36 rows)
+shot 13-running-search.png: Running programs (2 rows)
+shot 14-settings.png: Settings (7 rows)
+shot 15-banner-toast.png: Overview (14 rows)
+
+CATEGORIES on /
+  Applications: 46.33 GB
+  Your files: 710.7 MB
+  App data & settings: 119.2 MB
+  Caches: 209.0 MB
+  Possible leftovers: 28.61 MB
+  System: 10.96 GB
+  Trash: 0 B
+  Other: 0 B
+  Free 86.02 GB  Total 144.3 GB  Unaccounted 5.81 GB
+
+APPS (9):
+  Microsoft Edge                   apt       install 692.7 MB data 0 B  dirs=[]
+  Google Chrome                    apt       install 458.6 MB data 0 B  dirs=[]
+  Firefox Web Browser              apt       install 313.6 MB data 0 B  dirs=[]
+  Lumina Video Editor              desktop   install 0 B data 106.8 MB  dirs=['/home/runner/.config/lumina', '/home/runner/.cache/lumina', '/home/runner/.local/share/lumina']
+  Jotter Notes                     desktop   install 0 B data 7.63 MB  dirs=['/home/runner/.config/jotter']
+  Vim                              apt       install 4.47 MB data 0 B  dirs=[]
+  TeXInfo                          apt       install 714.0 KB data 0 B  dirs=[]
+  Htop                             apt       install 444.0 KB data 0 B  dirs=[]
+  CMake                            desktop   install 0 B data 0 B  dirs=[]
+
+LEFTOVERS (2):
+    42.92 MB  /home/runner/.var/app/org.removed.OldApp
+    28.61 MB  /home/runner/.config/ghostleftover
+SELFTEST OK

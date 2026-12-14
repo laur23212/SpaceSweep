@@ -1,0 +1,54 @@
+==> Fetching a relocatable CPython
+    https://github.com/astral-sh/python-build-standalone/releases/download/20261211/cpython-3.12.16%2B20261211-x86_64-unknown-linux-gnu-install_only.tar.gz
+==> Compiling the native scanner
+==> Installing the SpaceSweep package
+==> Bundling the Cairo and SDL library chains
+==> Bundling the font
+==> AppDir metadata
+==> Running appimagetool
+appimagetool, continuous build (git version 11d54c9), build 370 built on 2026-11-06 00:47:16 UTC
+/home/runner/work/SpaceSweep/SpaceSweep/linux/build/AppDir/spacesweep.desktop: hint: value "System;Utility;Filesystem;" for key "Categories" in group "Desktop Entry" contains more than one main category; application might appear more than once in the application menu
+Using architecture x86_64
+/home/runner/work/SpaceSweep/SpaceSweep/linux/build/AppDir should be packaged as /home/runner/work/SpaceSweep/SpaceSweep/linux/SpaceSweep-x86_64.AppImage
+Creating .DirIcon symlink based on information from desktop file
+Generating squashfs...
+Downloading runtime file from https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
+Downloaded runtime binary of size 944632
+Parallel mksquashfs: Using 4 processors
+Creating 4.0 filesystem on /home/runner/work/SpaceSweep/SpaceSweep/linux/SpaceSweep-x86_64.AppImage, block size 131072.
+[=============================================================/] 5986/5986 100%
+
+Exportable Squashfs 4.0 filesystem, zstd compressed, data block size 131072
+	compressed data, compressed metadata, compressed fragments,
+	compressed xattrs, compressed ids
+	duplicates are removed
+Filesystem size 64143.32 Kbytes (62.64 Mbytes)
+	28.31% of uncompressed filesystem size (226557.65 Kbytes)
+Inode table size 50450 bytes (49.27 Kbytes)
+	25.58% of uncompressed inode table size (197233 bytes)
+Directory table size 51531 bytes (50.32 Kbytes)
+	42.50% of uncompressed directory table size (121243 bytes)
+Number of duplicate files found 63
+Number of inodes 5927
+Number of files 4581
+Number of fragments 354
+Number of symbolic links 1050
+Number of device nodes 0
+Number of fifo nodes 0
+Number of socket nodes 0
+Number of directories 296
+Number of hard-links 0
+Number of ids (unique uids + gids) 1
+Number of uids 1
+	root (0)
+Number of gids 1
+	root (0)
+Embedding ELF...
+Marking the AppImage as executable...
+Embedding MD5 digest
+Success
+
+Please consider submitting your AppImage to appimage.github.io, the crowd-sourced
+central directory of available AppImages, by opening a pull request
+at https://github.com/AppImage/appimage.github.io
+==> Built /home/runner/work/SpaceSweep/SpaceSweep/linux/SpaceSweep-x86_64.AppImage
