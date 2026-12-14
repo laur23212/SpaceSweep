@@ -27,6 +27,10 @@ Bump the version in `src/Version.cs`, add a section to `CHANGELOG.md`, and push.
 
 Click **Run as admin** (top right) to also measure protected folders.
 
+## Linux (AppImage)
+
+SpaceSweep is also available for Linux as a self-contained AppImage — a separate app that shares the look but is built for Linux internals (mounts, `/proc`, Flatpak/Snap/apt, the XDG trash and `~/.config`/`~/.cache`/`~/.local/share`). Download `SpaceSweep-x86_64.AppImage` from the releases page, `chmod +x` it, and run it. It bundles its own Python, Cairo and SDL, so there's nothing to install. The source and build script are in `linux/`.
+
 ## Building it yourself
 
 No Visual Studio needed. On Windows 10/11 just double-click `build.bat`; it uses the C# compiler that comes with Windows and produces `SpaceSweep.exe`.

@@ -1,0 +1,27 @@
+#!/bin/bash
+# SpaceSweep AppImage launcher. Runs the bundled, relocatable Python against the
+# bundled Cairo/SDL libraries and font, so nothing on the host is required.
+HERE="$(dirname "$(readlink -f "${0}")")"
+
+export PYTHONHOME="${HERE}/usr"
+export PYTHONDONTWRITEBYTECODE=1
+export LD_LIBRARY_PATH="${HERE}/usr/lib:${LD_LIBRARY_PATH}"
+export SWEEPSCAN="${HERE}/usr/bin/sweepscan"
+export APPIMAGE_PACKAGED=1
+
+# Point fontconfig at the bundled DejaVu so text renders identically everywhere.
+FC="$(mktemp -t spacesweep-fonts-XXXXXX.conf)"
+cat > "${FC}" <<EOF
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+<fontconfig>
+  <dir>${HERE}/usr/share/fonts</dir>
+  <dir>/usr/share/fonts</dir>
+  <dir>~/.fonts</dir>
+  <cachedir>${TMPDIR:-/tmp}/spacesweep-fc-cache</cachedir>
+  <config></config>
+</fontconfig>
+EOF
+export FONTCONFIG_FILE="${FC}"
+
+exec "${HERE}/usr/bin/python3" -s -m spacesweep "$@"

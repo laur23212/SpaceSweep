@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=SpaceSweep
+GenericName=Disk Cleaner
+Comment=Find what fills your drives and clean it up
+Exec=SpaceSweep
+Icon=spacesweep
+Categories=System;Utility;Filesystem;
+Keywords=disk;storage;cleanup;space;cache;uninstall;
+Terminal=false

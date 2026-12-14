@@ -1,0 +1,137 @@
+name: Build SpaceSweep (Linux AppImage)
+
+on:
+  push:
+    branches: [main, spacesweep, linux]
+    paths: ["linux/**", ".github/workflows/linux.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read the version
+        id: ver
+        run: echo "version=$(grep -oP 'APP_VERSION = \"\K[^\"]+' linux/spacesweep/updater.py)" >> "$GITHUB_OUTPUT"
+
+      - name: Install build and runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libcairo2 libsdl2-2.0-0 libfreetype6 libfontconfig1 fonts-dejavu-core \
+            build-essential curl ca-certificates xvfb
+
+      - name: Build the AppImage
+        id: build
+        continue-on-error: true
+        working-directory: linux
+        run: |
+          bash packaging/build-appimage.sh "$PWD/SpaceSweep-x86_64.AppImage" 2>&1 | tee build-log.txt
+          test -f SpaceSweep-x86_64.AppImage
+
+      - name: Create fake apps, data and leftovers to test against
+        if: steps.build.outcome == 'success'
+        run: |
+          set -e
+          mk() { mkdir -p "$(dirname "$1")"; head -c "$2" /dev/zero > "$1"; }
+          mkdir -p ~/.local/share/applications
+          cat > ~/.local/share/applications/com.lumina.VideoEditor.desktop <<D
+          [Desktop Entry]
+          Type=Application
+          Name=Lumina Video Editor
+          Exec=lumina %U
+          Icon=lumina
+          D
+          mk ~/.cache/lumina/Cache/blob.bin 40000000
+          mk ~/.config/lumina/settings.bin 12000000
+          mk ~/.local/share/lumina/project.dat 60000000
+          # Leftovers that no installed app owns
+          mk ~/.config/ghostleftover/orphan.bin 30000000
+          mk ~/.var/app/org.removed.OldApp/data/cache.bin 45000000
+          # A second app with a desktop entry and its own config
+          cat > ~/.local/share/applications/org.notes.Jotter.desktop <<D
+          [Desktop Entry]
+          Type=Application
+          Name=Jotter Notes
+          Exec=jotter
+          Icon=jotter
+          D
+          mk ~/.config/jotter/db.sqlite 8000000
+
+      - name: Self-test through the AppImage (headless render of every screen)
+        if: steps.build.outcome == 'success'
+        id: selftest
+        continue-on-error: true
+        working-directory: linux
+        run: |
+          mkdir -p shots
+          ./SpaceSweep-x86_64.AppImage --shot "$PWD/shots" 2>shots/stderr.txt || true
+          echo "exit: $?"
+          cat shots/stderr.txt || true
+          echo "---- log ----"
+          cat shots/log.txt || true
+          grep -q "SELFTEST OK" shots/log.txt
+
+      - name: Launch test (real SDL window under a virtual display)
+        if: steps.build.outcome == 'success'
+        id: launch
+        continue-on-error: true
+        working-directory: linux
+        run: |
+          # Open the window for a few seconds; it stays up scanning. A crash exits early
+          # with a Python traceback, which we catch.
+          timeout 18 xvfb-run -a ./SpaceSweep-x86_64.AppImage > launch.txt 2>&1 || true
+          cat launch.txt
+          if grep -qiE "Traceback|SDL init failed|ModuleNotFound|ImportError|cannot open shared object" launch.txt; then
+            echo "launch crashed"; exit 1
+          fi
+          echo "window launched cleanly"
+
+      - name: Publish build output to the ci-output-linux branch
+        if: always()
+        working-directory: linux
+        run: |
+          OUT="$RUNNER_TEMP/out"; mkdir -p "$OUT"
+          cp build-log.txt "$OUT" 2>/dev/null || true
+          cp -r shots "$OUT" 2>/dev/null || true
+          cp launch.txt "$OUT" 2>/dev/null || true
+          cp SpaceSweep-x86_64.AppImage "$OUT" 2>/dev/null || true
+          echo "build=${{ steps.build.outcome }} selftest=${{ steps.selftest.outcome }} launch=${{ steps.launch.outcome }} version=${{ steps.ver.outputs.version }} sha=$GITHUB_SHA" > "$OUT/status.txt"
+          cd "$OUT"
+          git init -q
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git checkout -q -b ci-output-linux
+          git add -A
+          git commit -q -m "Linux build output for $GITHUB_SHA"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" ci-output-linux
+
+      - name: Publish the release linux-v${{ steps.ver.outputs.version }}
+        if: steps.build.outcome == 'success' && steps.selftest.outcome == 'success' && steps.launch.outcome == 'success'
+        working-directory: linux
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="${{ steps.ver.outputs.version }}"
+          tag="linux-v$v"
+          sha256sum SpaceSweep-x86_64.AppImage | sed 's#  .*/#  #; s#  .*# SpaceSweep-x86_64.AppImage#' > SHA256SUMS
+          ( sed -n "/^## $v\b/,/^## /p" ../CHANGELOG-linux.md 2>/dev/null | sed '1d;$d' || true ) > notes.md
+          echo "" >> notes.md
+          echo "Download **SpaceSweep-x86_64.AppImage**, make it executable (\`chmod +x\`) and run it. Installed copies can update themselves from Settings." >> notes.md
+          # NOT marked --latest so the Windows updater's releases/latest still finds the .exe.
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" SpaceSweep-x86_64.AppImage SHA256SUMS --clobber
+            gh release edit "$tag" --notes-file notes.md
+          else
+            gh release create "$tag" SpaceSweep-x86_64.AppImage SHA256SUMS --target "$GITHUB_SHA" --title "SpaceSweep for Linux $v" --notes-file notes.md
+          fi
+
+      - name: Fail if anything failed
+        if: steps.build.outcome != 'success' || steps.selftest.outcome != 'success' || steps.launch.outcome != 'success'
+        run: exit 1

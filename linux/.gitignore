@@ -1,0 +1,6 @@
+build/
+SpaceSweep-x86_64.AppImage
+spacesweep/sweepscan
+shots/
+__pycache__/
+*.pyc
