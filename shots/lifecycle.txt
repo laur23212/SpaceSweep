@@ -1,0 +1,5 @@
+install exit=0 exe=True startmenu=True
+registry: SpaceSweep 1.2.1 | "C:\Users\runneradmin\AppData\Local\Programs\SpaceSweep\SpaceSweep.exe" --uninstall
+apply-update exit=0 result=ok previous=True
+apply-update+relaunch exit=0 result=ok running=1
+uninstall exit=0 folderGone=True registryGone=True startmenuGone=True
