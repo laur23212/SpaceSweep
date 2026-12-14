@@ -1,42 +1,93 @@
 # SpaceSweep
 
-A Windows storage cleaner with a clear storage overview for every drive. It shows what is filling your drive, which programs are biggest **including the data they hide in Documents / AppData / ProgramData**, and folders left behind by programs you already uninstalled.
+Find out what's really filling your drives — and clean it up. SpaceSweep shows a clear
+storage overview for every drive, lists your programs biggest‑first **including the data they
+hide outside their own folder** (like a video editor's 100 GB of downloaded stock footage),
+finds folders left behind by programs you already removed, and lets you drill into any folder
+to the exact culprit.
+
+Available for **Windows** (a single `.exe`) and **Linux** (a self‑contained `AppImage`).
+
+## Download
+
+| Platform | File | Link |
+|---|---|---|
+| Windows 10/11 | `SpaceSweep.exe` | [Latest release](https://github.com/laur23212/SpaceSweep/releases/latest/download/SpaceSweep.exe) |
+| Linux (x86‑64) | `SpaceSweep-x86_64.AppImage` | [Releases page](https://github.com/laur23212/SpaceSweep/releases) → newest `linux-v…` |
+
+**Windows:** double‑click `SpaceSweep.exe`. It isn't code‑signed yet, so SmartScreen may warn —
+click **More info → Run anyway**. Click **Install** (in the banner or Settings) to add it for your
+user with a Start‑menu shortcut and optional automatic updates. See
+[`SIGNING.md`](SIGNING.md) about the antivirus false‑positive and how signing fixes it.
+
+**Linux:** `chmod +x SpaceSweep-x86_64.AppImage` and run it. Nothing to install — it bundles its
+own Python, Cairo, SDL and font, so it runs on any modern 64‑bit desktop.
 
 ## What it does
 
-- **Storage bar**: one coloured bar for the drive: Applications, Your files, App data, Possible leftovers, Windows & system, Recycle Bin, Other and Free space. Click a category to open it.
-- **Programs, largest first**: every installed program with its real size on disk plus the data it keeps outside its own folder (e.g. a video editor's 100 GB of downloaded stock footage in Documents). Each row has an **Uninstall** button and an **open folder** button.
-- **Leftover check after uninstalling**: after you uninstall from SpaceSweep, it waits for the uninstaller to finish and then lists the folders that program left behind.
-- **Possible leftovers**: big folders in AppData, ProgramData, Documents and Program Files that no installed program seems to own.
-- **Drill down**: double-click (or press Enter) on any folder to see its subfolders by size, as deep as you like. Every folder has an **open in File Explorer** button and a **Delete** button (goes to the Recycle Bin; hold Shift to delete permanently).
-- **Largest files**, **Temp folder**, **Downloads**, **Recycle Bin** (with Empty button).
-- **Folders in use**: if Windows says a folder is "open in another program", SpaceSweep shows which programs are using it and lets you end them, then deletes it.
-- **Running programs**: every running program by memory. Start typing to search, end it with one click.
-- **Force remove**: for programs whose own uninstaller is broken. Removes their folders, services, shortcuts, startup entries and Windows entry.
-- **Install and updates (optional)**: install SpaceSweep on your PC from Settings, then let it check GitHub for new versions and update itself. Downloads are verified with SHA-256, and a failed update rolls back.
+Both versions share the same look and the same core: a storage overview, biggest folders and
+files with drill‑down, delete to the Recycle Bin / Trash, and a searchable **Running programs**
+list you can end a process from. The rest is tailored to each system.
 
-Keyboard: ↑/↓ move, Enter open, Esc / Backspace back, Del delete. The mouse "back" button works too.
+**Windows**
+- **Storage bar** split into Applications, Your files, App data, Possible leftovers, Windows &
+  system, Recycle Bin and Free space — click any slice to open it.
+- **Programs, largest first**, each sized to include the data it keeps in AppData, ProgramData
+  and Documents. Per‑row **Uninstall** and **open folder**.
+- **Clear cache** and **Reset to fresh install** for any program.
+- **Force remove** for programs whose own uninstaller is broken (ends it, then removes its
+  folders, services, shortcuts, startup entries and its entry in Windows' installed apps).
+- **Leftover check** after an uninstall, **folders‑in‑use** detection with End‑task, Temp,
+  Downloads and Recycle Bin, and **optional self‑update** (SHA‑256 verified, rolls back on failure).
 
-## Running it
+**Linux**
+- **Overview** with a ring and bar per drive (`/`, a separate `/home`, removable media),
+  broken down into applications, your files, app data, caches, possible leftovers, system and trash.
+- **Installed apps** from Flatpak, Snap, apt and desktop entries, each showing the data it keeps
+  in `~/.config`, `~/.cache`, `~/.local/share` and `~/.var/app`.
+- **Clear cache**, **Reset to fresh install**, and **Uninstall** through the app's package manager.
+- **Possible‑leftovers** finder for orphaned config/cache/data folders, delete to the **XDG Trash**,
+  and the same **optional self‑update** (swaps the AppImage in place, SHA‑256 verified).
 
-Download `SpaceSweep.exe` from the [latest release](../../releases/latest) and double-click it. Windows SmartScreen may warn because the file isn't signed: click **More info → Run anyway**. Click **Install** in the banner (or in Settings) to install it for your user, with a Start menu shortcut and automatic updates.
-
-## Releasing a new version
-
-Bump the version in `src/Version.cs`, add a section to `CHANGELOG.md`, and push. The GitHub build compiles it, tests it on Windows and publishes release `vX.Y.Z` with `SpaceSweep.exe` and `SHA256SUMS`. Installed copies pick it up.
-
-Click **Run as admin** (top right) to also measure protected folders.
-
-## Linux (AppImage)
-
-SpaceSweep is also available for Linux as a self-contained AppImage — a separate app that shares the look but is built for Linux internals (mounts, `/proc`, Flatpak/Snap/apt, the XDG trash and `~/.config`/`~/.cache`/`~/.local/share`). Download `SpaceSweep-x86_64.AppImage` from the releases page, `chmod +x` it, and run it. It bundles its own Python, Cairo and SDL, so there's nothing to install. The source and build script are in `linux/`.
-
-## Building it yourself
-
-No Visual Studio needed. On Windows 10/11 just double-click `build.bat`; it uses the C# compiler that comes with Windows and produces `SpaceSweep.exe`.
+Keyboard everywhere: ↑/↓ move, Enter open, Esc / Backspace back, Del delete; the mouse "back"
+button works too, and on Running programs / app lists you can just start typing to search.
 
 ## Safety
 
-- Nothing is deleted without asking. Deleted items go to the Recycle Bin unless you hold Shift.
-- SpaceSweep refuses to delete Windows, drive roots and important folders such as Program Files, Users, AppData or Documents themselves (you can still delete things *inside* them).
-- "Possible leftovers" and "data it keeps" are matched by folder names, so always open a folder and check before deleting it.
+- Nothing is deleted without asking. Deletions go to the Recycle Bin / Trash (on Windows, hold
+  **Shift** to delete permanently).
+- SpaceSweep refuses to delete the OS, whole drives, or top‑level system folders — you can still
+  delete things *inside* them.
+- "Leftovers" and "data it keeps" are matched by folder name, so open a folder and check it before
+  deleting.
+
+## Building it yourself
+
+**Windows** — no Visual Studio needed. On Windows 10/11 double‑click `build.bat`; it uses the C#
+compiler that ships with Windows and produces `SpaceSweep.exe`.
+
+**Linux** — on a 64‑bit machine with `libcairo2`, `libsdl2-2.0-0` and `fonts-dejavu-core`
+installed, run `linux/packaging/build-appimage.sh`. It fetches a relocatable Python, bundles the
+Cairo/SDL chain and a font, and produces `SpaceSweep-x86_64.AppImage`.
+
+## Releasing a new version
+
+Both platforms build, self‑test and publish on GitHub Actions:
+
+- **Windows:** bump `Version` in `src/Version.cs`, add a section to `CHANGELOG.md`, push. The
+  Windows runner compiles it, tests install/update/uninstall, and publishes `vX.Y.Z` with
+  `SpaceSweep.exe` + `SHA256SUMS` (marked *latest*).
+- **Linux:** bump `APP_VERSION` in `linux/spacesweep/updater.py`, add a section to
+  `CHANGELOG-linux.md`, push. The Ubuntu runner builds the AppImage, renders every screen
+  headlessly, launches it under a virtual display, and publishes `linux-vX.Y.Z` with the AppImage
+  + `SHA256SUMS`. Installed copies of each pick up their own updates.
+
+## Repository layout
+
+```
+src/                 Windows app (C# / WinForms), built by build.bat
+linux/               Linux app (Python + Cairo + SDL) and the AppImage build script
+.github/workflows/   build.yml (Windows) and linux.yml (Linux AppImage)
+CHANGELOG.md         Windows changelog          CHANGELOG-linux.md   Linux changelog
+SIGNING.md           Code signing & antivirus false positives
+```
